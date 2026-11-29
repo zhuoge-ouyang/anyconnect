@@ -7,6 +7,102 @@ function Invoke-ReleaseCommand {
     }
 }
 
+# Check the actual bundled binaries without developer-installed tools on PATH.
+# These commands print versions only; they must never establish a VPN session.
+function Invoke-IsolatedToolVersion {
+    param([string]$Path, [string]$Arguments, [string]$ExpectedPattern)
+    $resolvedTool = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $resolvedTool
+    $start.Arguments = $Arguments
+    $start.WorkingDirectory = Split-Path -Parent $resolvedTool
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.EnvironmentVariables['PATH'] = [Environment]::SystemDirectory + ';' + $env:SystemRoot
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $start
+    try {
+        if (!$process.Start()) { throw "Cannot start bundled tool: $resolvedTool" }
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(10000)) {
+            $process.Kill()
+            throw "Bundled tool version check timed out: $resolvedTool"
+        }
+        $output = ($stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()).Trim()
+        if ($process.ExitCode -ne 0 -or $output -notmatch $ExpectedPattern) {
+            throw "Bundled tool cannot run independently: $resolvedTool (exit $($process.ExitCode)). Check its DLLs and architecture. $output"
+        }
+        return $output
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Assert-BundledToolsRunnable {
+    param([string]$PayloadDir)
+    foreach ($relative in @('openconnect\openconnect.exe', 'openconnect\wintun.dll', 'tools\sing-box.exe')) {
+        $file = Join-Path $PayloadDir $relative
+        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            throw "Bundled runtime file is missing or empty: $relative"
+        }
+    }
+    $openConnectVersion = Invoke-IsolatedToolVersion (Join-Path $PayloadDir 'openconnect\openconnect.exe') '--version' 'OpenConnect version'
+    $singBoxVersion = Invoke-IsolatedToolVersion (Join-Path $PayloadDir 'tools\sing-box.exe') 'version' 'sing-box version'
+    Write-Host ('Bundled runtime verified with system-only PATH: ' + ($openConnectVersion -split "`n")[0].Trim())
+    Write-Host ('Bundled runtime verified with system-only PATH: ' + ($singBoxVersion -split "`n")[0].Trim())
+}
+
+# Run the real bundled sing-box against configs produced by the production
+# builder. Explicit JSON PASS events keep absent tests and skipped tools from
+# satisfying the release gate.
+function Assert-GeneratedSingBoxConfigs {
+    param(
+        [Parameter(Mandatory=$true)][string]$RepositoryRoot,
+        [Parameter(Mandatory=$true)][string]$SingBoxPath
+    )
+    if (![IO.Path]::IsPathRooted($SingBoxPath) -or !(Test-Path -LiteralPath $SingBoxPath -PathType Leaf)) {
+        throw 'Generated-config validation requires an existing absolute bundled sing-box path.'
+    }
+    $resolvedTool = (Resolve-Path -LiteralPath $SingBoxPath).Path
+    $testNames = @('TestPackagedSingBoxAcceptsGeneratedConfigs', 'TestPackagedSingBoxAcceptsRuleFileConfigs')
+    $expectedTests = @($testNames)
+    foreach ($base in @('domestic-direct', 'VPN-preferred', 'domestic-direct-full-tunnel', 'VPN-preferred-full-tunnel')) {
+        foreach ($suffix in @('', '-isp-dns', '-file-rule-set', '-isp-dns-file-rule-set')) {
+            $expectedTests += $testNames[0] + '/' + $base + $suffix
+        }
+        foreach ($suffix in @('', '-isp')) { $expectedTests += $testNames[1] + '/' + $base + $suffix }
+    }
+    $previousTool = [Environment]::GetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', 'Process')
+    Push-Location -LiteralPath $RepositoryRoot
+    try {
+        $env:ANYCONNECT_PACKAGED_SINGBOX = $resolvedTool
+        $output = @(& go test -json ./internal/tun -run ('^(' + ($testNames -join '|') + ')$') -count=1 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw ('Bundled sing-box generated-config validation failed: ' + ($output -join [Environment]::NewLine))
+        }
+        $passed = @{}
+        foreach ($line in $output) {
+            try { $event = $line.ToString() | ConvertFrom-Json -ErrorAction Stop }
+            catch { throw "Invalid generated-config test report: $line" }
+            if ($event.Action -in @('skip', 'fail')) {
+                throw "Bundled sing-box generated-config validation did not pass: $($event.Test) ($($event.Action))."
+            }
+            if ($event.Action -eq 'pass' -and $event.Test) { $passed[$event.Test] = $true }
+        }
+        foreach ($name in $expectedTests) {
+            if (!$passed.ContainsKey($name)) { throw "Missing successful generated-config validation: $name" }
+        }
+        Write-Host "Bundled sing-box accepted all $($expectedTests.Count - $testNames.Count) generated-config cases."
+    } finally {
+        [Environment]::SetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', $previousTool, 'Process')
+        Pop-Location
+    }
+}
+
 function Assert-ReleaseVersion {
     param([string]$Version)
     if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
@@ -17,6 +113,20 @@ function Assert-ReleaseVersion {
         if (![int]::TryParse($part, [ref]$number) -or $number -gt 65535) {
             throw 'Each version component must be between 0 and 65535.'
         }
+    }
+}
+
+function Assert-EmbeddedVersion {
+    # go build silently ignores a mistyped -X variable, so verify the release
+    # version string is really embedded in the built executable (A4/T1-13).
+    # Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less files
+    # with the ANSI code page.
+    param([string]$Path, [string]$Version)
+    Assert-ReleaseVersion $Version
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+    if ($text.IndexOf($Version, [StringComparison]::Ordinal) -lt 0) {
+        throw "Built executable does not embed release version ${Version}: $Path"
     }
 }
 

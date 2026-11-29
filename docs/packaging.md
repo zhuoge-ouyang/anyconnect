@@ -24,7 +24,7 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1 -BuildDir artifacts\p
 
 ## 打包 Cisco 客户端
 
-默认安装包会内置 OpenConnect、sing-box、wintun.dll 和 `data\china_ip_list.txt`，朋友电脑安装后通常不需要额外安装 Cisco 客户端。
+默认安装包会内置 OpenConnect、sing-box 和 wintun.dll，朋友电脑安装后通常不需要额外安装 Cisco 客户端。Windows 分流使用配置中的域名和 IP/CIDR 白名单，不再下载或打包闲置的中国 IP 库。
 
 如果需要保留 Cisco 静态路由后端，程序仍支持检测本机 Cisco AnyConnect / Cisco Secure Client 的 `vpncli.exe` 和 `vpnagent` 服务。只拷贝 `vpncli.exe` 不够，因为还需要 Cisco 的驱动和服务。
 
@@ -50,10 +50,23 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1 -CiscoInstallerPath "
 - `saved_username` 为空
 - `auto_connect` 为 `false`
 - 不包含密码
-- 不包含 `bin\split-tunnel.log`
+- 不包含运行日志（`logs\split-tunnel-YYYY-MM-DD.log` 及旧版 `split-tunnel.log` / 备份），详见[日志规则](logging.md)
 - 不包含 `data\applied_routes.json`
 
 密码只会在使用者勾选“记住并下次自动连接”后写入他自己 Windows 用户的 Credential Manager。
+
+### 默认名单只有一份数据源
+
+国内域名名单和国外白名单只写在 `internal/config/config.go`
+（`builtInDomesticDomainGroups` / `builtInForeignDomainGroups`）。`configs/config.dist.yaml`
+里那两段带 `# >>> 以下名单由 internal/config 生成` 标记的内容是**生成出来的**：
+
+```powershell
+go test ./internal/config -run TestDistTemplateListsMatchBuiltInDefaults -update
+```
+
+`TestDistTemplateListsMatchBuiltInDefaults` 会在名单和模板不一致时失败，所以改名单只改 Go 代码
+一处，发布模板不会悄悄漂移。Android 端目前仍保留自己的一份名单，属于尚未统一的第二份数据源。
 
 ## 版本、签名与可追溯发布
 
@@ -107,7 +120,7 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1 -CiscoInstallerPath "
 - 删除范围来自构建时编译进卸载程序的文件列表，而非可修改的磁盘 JSON；拒绝路径越界、盘符根目录、系统/用户公共目录、符号链接及目录联接。只删除明确文件及空子目录，不递归清空安装目录。
 - 仅移除指向此安装目录主程序的自启任务、当前用户旧 Run 项和桌面/开始菜单快捷方式。同名但指向其他安装副本的项目保留。
 - 独立安装的 Cisco、OpenConnect、系统驱动及其他未知文件不会删除。Windows 凭据 `AnyConnectSplitTunnel` 因可能跨安装副本共用而始终保留；如不再需要，请在当前用户的 Windows 凭据管理器中自行删除。
-- 选择“不保留”只删除已知配置、IP 库及运行文件；未知文件和旧版未列入当前包的遗留文件仍保留，不承诺整目录清空。
+- 选择“不保留”只删除已知配置及运行文件；未知文件和旧版未列入当前包的遗留文件仍保留，不承诺整目录清空。
 - 卸载程序自身重命名为唯一 `.uninstall-<随机值>.pending-delete.exe` 后，使用 Windows 的重启清理机制移除，不自动重启。不会把固定的 `uninstall.exe` 路径加入重启删除队列，避免影响随后重装。安装根目录可能保留为空目录。
 - 删除失败时停止，不静默忽略；注销前的失败保留卸载入口，注销失败会尝试恢复卸载程序原名。文件清理不是事务回滚，已删除的应用文件不会自动恢复，可用完整安装包修复。
 

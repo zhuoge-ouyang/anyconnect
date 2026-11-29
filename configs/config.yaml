@@ -28,8 +28,8 @@ auto_start: false
 # Connect automatically with credentials stored in Windows Credential Manager
 auto_connect: false
 
-# Preferred VPN site for foreign/global traffic. Domestic traffic bypasses VPN through split routes.
-preferred_site: "23.澳大利亚"
+# Preferred VPN site used for normal auto-connect.
+preferred_site: "03.国内专线-深圳节点"
 
 # Saved username for auto-connect. Password is stored in Windows Credential Manager.
 saved_username: ""
@@ -224,6 +224,8 @@ foreign_domain_exceptions:
   - "copilot.microsoft.com"
   - "gitlab.com"
   - "gitlab-static.net"
+  - "huggingface.co"
+  - "hf.co"
 
 foreign_ip_exceptions: []
 

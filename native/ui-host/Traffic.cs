@@ -71,9 +71,12 @@ namespace SplitTunnel.UI {
         internal readonly Label Download,Upload,Notice,Interface;
         private readonly Label downloadUnit,uploadUnit,downBefore,downNow,upBefore,upNow;
         internal readonly Chart DownChart,UpChart;
+        internal readonly Button Processes;
+        internal Action OpenProcesses;
         internal Func<int,TrafficCounter> ReadCounter=TrafficReader.Read;
         private readonly Stopwatch clock=Stopwatch.StartNew();
         private int lastIndex;
+        private float displayScale=1f;
         private readonly Label title,downTitle,upTitle,scope,footnote;
         internal TrafficPanel() {
             BackColor=Tint;
@@ -88,7 +91,14 @@ namespace SplitTunnel.UI {
             UpChart=MakeChart(Color.FromArgb(0,148,214));Controls.Add(UpChart);
             downBefore=Surface.Label(this,28,300,100,24,"60秒前",9,false,Surface.Muted);downNow=Surface.Label(this,180,300,80,24,"现在",9,false,Surface.Muted);downNow.TextAlign=ContentAlignment.TopRight;
             upBefore=Surface.Label(this,28,536,100,24,"60秒前",9,false,Surface.Muted);upNow=Surface.Label(this,180,536,80,24,"现在",9,false,Surface.Muted);upNow.TextAlign=ContentAlignment.TopRight;
-            scope=Surface.Label(this,28,510,245,44,"本机网络 · 当前联网网卡",10,true);
+            scope=Surface.Label(this,28,510,245,44,"本机网络 · 当前联网网卡",9,true);
+            OpenProcesses=delegate {
+                var owner=FindForm() as Surface;
+                if(owner!=null)using(var dialog=new ProcessTrafficForm(owner.AssetRoot))dialog.ShowDialog(owner);
+            };
+            Processes=Surface.Button(this,222,574,72,28,"进程网速",delegate{OpenProcesses();});
+            Processes.BackColor=Tint;Processes.ForeColor=Surface.Cyan;Processes.Font=Surface.UiFont(9);Processes.AccessibleName="查看各进程的上传和下载速度";
+            Processes.FlatAppearance.MouseOverBackColor=Color.FromArgb(222,241,236);
             Interface=Surface.Label(this,28,548,245,42,"未识别",9,false,Surface.Muted);
             Notice=Surface.Label(this,28,590,245,26,"等待采样",9,false,Surface.Muted);
             footnote=Surface.Label(this,28,620,245,60,"含直连与 VPN 流量\n实时速率，不是带宽测速",9,false,Surface.Muted);
@@ -106,6 +116,7 @@ namespace SplitTunnel.UI {
             return chart;
         }
         internal void LayoutAt(float dpi) {
+            displayScale=dpi;
             int pad=(int)(28*dpi),w=Width-2*pad;
             title.SetBounds(pad,(int)(70*dpi),w,(int)(42*dpi));
             downTitle.SetBounds(pad,(int)(126*dpi),w,(int)(28*dpi));Download.SetBounds(pad,(int)(162*dpi),w,(int)(62*dpi));
@@ -115,7 +126,10 @@ namespace SplitTunnel.UI {
             downBefore.SetBounds(pad,(int)(305*dpi),w/2,(int)(24*dpi));downNow.SetBounds(pad+w/2,(int)(305*dpi),w/2,(int)(24*dpi));
             upBefore.SetBounds(pad,(int)(529*dpi),w/2,(int)(24*dpi));upNow.SetBounds(pad+w/2,(int)(529*dpi),w/2,(int)(24*dpi));
             foreach(var label in new[]{downBefore,downNow,upBefore,upNow}){label.BackColor=Tint;label.BringToFront();}
-            scope.SetBounds(pad,(int)(576*dpi),w,(int)(26*dpi));Interface.SetBounds(pad,(int)(606*dpi),w,(int)(32*dpi));
+            int entryWidth=(int)(72*dpi),scopeWidth=w-entryWidth;
+            scope.SetBounds(pad,(int)(576*dpi),scopeWidth,(int)(26*dpi));
+            Processes.SetBounds(pad+scopeWidth,(int)(572*dpi),entryWidth,(int)(30*dpi));Processes.BringToFront();
+            Interface.SetBounds(pad,(int)(606*dpi),w,(int)(32*dpi));
             Notice.SetBounds(pad,(int)(642*dpi),w,(int)(26*dpi));footnote.SetBounds(pad,(int)(668*dpi),w,(int)(42*dpi));
             PlaceUnit(Download,downloadUnit,dpi);PlaceUnit(Upload,uploadUnit,dpi);
             AutoScrollMinSize=new Size(0,(int)(710*dpi));AutoScroll=true;
@@ -134,7 +148,7 @@ namespace SplitTunnel.UI {
             Interface.Text=Sampler.InterfaceName;Notice.Text=Sampler.Message;
             Plot(DownChart,true);Plot(UpChart,false);
         }
-        private void SetValue(Label value,Label unit,double rate){string[] parts=TrafficSampler.Format(rate).Split(' ');value.Text=Sampler.Available?parts[0]:"—";unit.Text=Sampler.Available?parts[1]:"";using(var g=CreateGraphics())PlaceUnit(value,unit,g.DpiX/96f);}
+        private void SetValue(Label value,Label unit,double rate){string[] parts=TrafficSampler.Format(rate).Split(' ');value.Text=Sampler.Available?parts[0]:"—";unit.Text=Sampler.Available?parts[1]:"";PlaceUnit(value,unit,displayScale);}
         private static void PlaceUnit(Label value,Label unit,float dpi){int text=TextRenderer.MeasureText(value.Text,value.Font).Width;unit.SetBounds(value.Left+text,value.Top+(int)(24*dpi),(int)(80*dpi),(int)(28*dpi));unit.BringToFront();}
         private void Plot(Chart chart,bool down) {
             foreach(var series in chart.Series)series.Points.Clear();

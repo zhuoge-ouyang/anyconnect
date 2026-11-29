@@ -139,7 +139,7 @@ func TestDashboardNativeLaunchFocusAndClose(t *testing.T) {
 	nativeHostPath = func() string { return host }
 	defer func() { nativeHostPath = old }()
 	store := dashboard.NewStore(t.TempDir())
-	if err := store.WriteSnapshot(dashboard.Snapshot{StatusText: "状态：VPN 未连接"}); err != nil {
+	if err := store.WriteSnapshot(dashboard.Snapshot{State: "idle", StatusText: "状态：VPN 未连接"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ShowDashboard(store, filepath.Join(assets, "app.ico")); err != nil {
@@ -202,7 +202,7 @@ func TestPackagedNativeHostReady(t *testing.T) {
 	nativeHostPath = func() string { return host }
 	defer func() { nativeHostPath = old }()
 	store := dashboard.NewStore(t.TempDir())
-	if err := store.WriteSnapshot(dashboard.Snapshot{StatusText: "状态：VPN 未连接", Sites: []string{"隔离测试站点"}}); err != nil {
+	if err := store.WriteSnapshot(dashboard.Snapshot{State: "idle", StatusText: "状态：VPN 未连接", Sites: []string{"隔离测试站点"}}); err != nil {
 		t.Fatal(err)
 	}
 	cmd, err := hostCommand("dashboard", map[string]any{"snapshot_path": store.SnapshotPath(), "command_dir": store.CommandDir()})
@@ -374,7 +374,7 @@ func TestNativeUIParentHelper(t *testing.T) {
 	nativeHostPath = func() string { return os.Getenv("ANYCONNECT_UI_HOST") }
 	dir := os.Getenv("ANYCONNECT_UI_STORE")
 	store := dashboard.NewStore(dir)
-	if err := store.WriteSnapshot(dashboard.Snapshot{StatusText: "状态：VPN 未连接"}); err != nil {
+	if err := store.WriteSnapshot(dashboard.Snapshot{State: "idle", StatusText: "状态：VPN 未连接"}); err != nil {
 		os.Exit(2)
 	}
 	if err := ShowDashboard(store, filepath.Join(filepath.Dir(nativeHostPath()), "app.ico")); err != nil {

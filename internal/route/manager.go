@@ -22,8 +22,11 @@ const (
 	netshBaseTimeout  = 30 * time.Second
 	netshPerLineLimit = 250 * time.Millisecond
 	netshMaxTimeout   = 2 * time.Minute
-	routePrintTimeout = 5 * time.Second
 	routeCheckSamples = 24
+	// routeVerifyAttempts / routeVerifyRetryDelay：写完一批路由后的回读核对，
+	// 对“暂时还没生效”的条目再等一小会儿，避免误判成失败。
+	routeVerifyAttempts   = 3
+	routeVerifyRetryDelay = 40 * time.Millisecond
 )
 
 type ProgressFunc func(done, total int)
@@ -32,6 +35,10 @@ type routeTask struct {
 	cidr   string
 	line   string
 	family int
+	// gateway / interfaceIndex 是这条路由的完整目标，用来在写完后精确回读核对。
+	// 只有前缀相同的其他路由不算数。
+	gateway        string
+	interfaceIndex int
 }
 
 func prefixToMask(prefix int) string {
@@ -385,6 +392,12 @@ type Manager struct {
 	appliedVPNRoutes        []string
 	appliedVPNRouteFamilies map[string]int
 	mu                      sync.Mutex
+	scriptRunner            func(context.Context, []string) error
+	// routeExists 让测试注入“路由是否存在”的实现；为 nil 时读真实路由表。
+	routeExists func(cidr, gateway string, interfaceIndex int) (bool, error)
+	// forwardCreate / forwardDelete 让测试注入 IP Helper 的写入实现；为 nil 时用真实 API。
+	forwardCreate func([]routeTask) error
+	forwardDelete func([]routeTask) error
 }
 
 func NewManager(gateway string, interfaceIndex int, ipv6Gateway string, ipv6InterfaceIndex int, dataDir string) *Manager {
@@ -476,6 +489,126 @@ func runNetshScript(ctx context.Context, lines []string) error {
 	return runHidden(ctx, "netsh", "-f", path)
 }
 
+func (m *Manager) runRouteScript(ctx context.Context, lines []string) error {
+	if m.scriptRunner != nil {
+		return m.scriptRunner(ctx, lines)
+	}
+	return runNetshScript(ctx, lines)
+}
+
+// createRouteTasks 把一批“加路由”任务写进路由表。
+//
+// 优先用 IP Helper API：一次连接可能要写几百上千条，起 netsh 进程的代价太高，
+// 而且 netsh 的错误文本随系统语言变化。API 整体不可用时整批退回 netsh，行为和
+// 以前完全一致；只有单条写失败时把错误交给调用方，由它回读核对并逐条重试。
+func (m *Manager) createRouteTasks(ctx context.Context, tasks []routeTask) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	create := m.forwardWriter(m.forwardCreate, createRouteEntries)
+	if create == nil {
+		return m.runRouteScript(ctx, routeTaskLines(tasks))
+	}
+	if err := create(tasks); err != nil {
+		if !routeEntryAPIUnavailable(err) {
+			return err
+		}
+		log.Printf("IP Helper route create unavailable (%v); falling back to netsh", err)
+		return m.runRouteScript(ctx, routeTaskLines(tasks))
+	}
+	log.Printf("Route batch added via IP Helper API: %d route(s)", len(tasks))
+	return nil
+}
+
+// deleteRouteTasks 是 createRouteTasks 的删除版本，回退策略相同。
+func (m *Manager) deleteRouteTasks(ctx context.Context, tasks []routeTask) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	remove := m.forwardWriter(m.forwardDelete, deleteRouteEntries)
+	if remove == nil {
+		return m.runRouteScript(ctx, routeTaskLines(tasks))
+	}
+	if err := remove(tasks); err != nil {
+		if !routeEntryAPIUnavailable(err) {
+			return err
+		}
+		log.Printf("IP Helper route delete unavailable (%v); falling back to netsh", err)
+		return m.runRouteScript(ctx, routeTaskLines(tasks))
+	}
+	log.Printf("Route batch deleted via IP Helper API: %d route(s)", len(tasks))
+	return nil
+}
+
+// forwardWriter 选出本次要用的写入实现。返回 nil 表示直接走 netsh：
+// 测试只注入了 scriptRunner 时代表“系统路由表不会变”的假环境，不能真写路由。
+func (m *Manager) forwardWriter(injected, real func([]routeTask) error) func([]routeTask) error {
+	if injected != nil {
+		return injected
+	}
+	if m.scriptRunner != nil {
+		return nil
+	}
+	return real
+}
+
+// routeEntryPresent 精确核对“接口 + 前缀 + 下一跳”这条路由是否真的在表里。
+// known=false 表示查询本身失败，调用方不应据此判定路由缺失。
+func (m *Manager) routeEntryPresent(cidr, gateway string, interfaceIndex int) (present bool, known bool) {
+	check := m.routeExists
+	if check == nil {
+		check = routeEntryExists
+	}
+	ok, err := check(cidr, gateway, interfaceIndex)
+	if err != nil {
+		log.Printf("Verify route %s via %s if %d failed: %v", cidr, gateway, interfaceIndex, err)
+		return false, false
+	}
+	return ok, true
+}
+
+// batchVerificationEnabled 判断写完一批路由之后是否回读路由表核对。
+// netsh -f 有时整体退出码为 0、但部分行其实没写进去，所以生产路径必须核对；
+// 测试注入的 scriptRunner 是假的、系统路由表不会变化，回读只会把每条都判成
+// 失败，因此只有测试同时注入 routeExists 时才核对。
+func (m *Manager) batchVerificationEnabled() bool {
+	if m.routeExists != nil {
+		return true
+	}
+	return m.scriptRunner == nil
+}
+
+// verifyRouteTasks 回读一批路由的真实状态，返回确认存在的条数和缺失的任务。
+// 读表本身失败的条目按“存在”处理：不能因为一次查询异常把正常路由判成失败。
+//
+// 刚写完的路由不一定立刻出现在 GetIpForwardEntry2 的结果里（netsh 的退出码回来了，
+// 但内核还没把条目挂上），所以缺失的条目会隔一小会儿再核一次。否则会被判成失败，
+// 上层也就不记录它，断开时更不会去删——实测会留下 0.0.0.0/1 这种路由。
+func (m *Manager) verifyRouteTasks(tasks []routeTask) (present int, missing []routeTask) {
+	if !m.batchVerificationEnabled() {
+		return len(tasks), nil
+	}
+	missing = append([]routeTask(nil), tasks...)
+	for attempt := 0; attempt < routeVerifyAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(routeVerifyRetryDelay)
+		}
+		still := make([]routeTask, 0, len(missing))
+		for _, task := range missing {
+			ok, known := m.routeEntryPresent(task.cidr, task.gateway, task.interfaceIndex)
+			if !known || ok {
+				continue
+			}
+			still = append(still, task)
+		}
+		missing = still
+		if len(missing) == 0 {
+			break
+		}
+	}
+	return len(tasks) - len(missing), missing
+}
+
 func routeFamily(cidr string) int {
 	if isIPv4CIDR(cidr) {
 		return 4
@@ -553,7 +686,13 @@ func (m *Manager) addRoutesLocked(ctx context.Context, cidrs []string, progress 
 		gateway := t.gatewayFor(cidr)
 		family := routeFamily(cidr)
 		if line, ok := netshAddLine(cidr, gateway, t.interfaceFor(cidr)); ok {
-			tasks = append(tasks, routeTask{cidr: cidr, line: line, family: family})
+			tasks = append(tasks, routeTask{
+				cidr:           cidr,
+				line:           line,
+				family:         family,
+				gateway:        gateway,
+				interfaceIndex: t.interfaceFor(cidr),
+			})
 		} else {
 			errors++
 			done++
@@ -574,46 +713,56 @@ func (m *Manager) addRoutesLocked(ctx context.Context, cidrs []string, progress 
 			end = len(tasks)
 		}
 		chunk := tasks[start:end]
-		lines := routeTaskLines(chunk)
-		if err := runNetshScript(ctx, lines); err == nil {
+		saveCleanupCandidates := func() {
+			// netsh may have applied only part of this batch before cancellation.
+			// Keep every attempted route so cleanup can delete its exact target.
 			for _, task := range chunk {
-				added++
 				t.track(task.cidr, task.family)
 			}
-			done += len(chunk)
 			t.save()
-			reportProgress(progress, done, total)
-			continue
+		}
+		pending := chunk
+		if err := m.createRouteTasks(ctx, chunk); err == nil {
+			// netsh -f 的退出码为 0 不代表每一行都写进去了。回读路由表，
+			// 把真正生效的算成功，缺失的留到下面的逐条重试里处理。
+			present, missing := m.verifyRouteTasks(chunk)
+			if present > 0 {
+				for _, task := range chunk {
+					if !containsTask(missing, task) {
+						added++
+						t.track(task.cidr, task.family)
+					}
+				}
+				done += present
+				t.save()
+				reportProgress(progress, done, total)
+			}
+			if len(missing) == 0 {
+				continue
+			}
+			log.Printf("Route batch reported success but %d/%d routes are missing, retrying them individually", len(missing), len(chunk))
+			pending = missing
 		} else if ctx.Err() != nil {
 			log.Printf("Route add canceled after %d/%d routes: %v", done, total, ctx.Err())
-			t.save()
+			saveCleanupCandidates()
 			return added, errors
-		} else if isRouteAlreadyExistsError(err) {
-			for _, task := range chunk {
-				added++
-				t.track(task.cidr, task.family)
-			}
-			done += len(chunk)
-			t.save()
-			reportProgress(progress, done, total)
-			continue
 		} else {
 			log.Printf("Route batch add failed (%d-%d/%d), retrying individually: %v", start+1, end, len(tasks), err)
 		}
 
-		for _, task := range chunk {
+		for _, task := range pending {
 			if err := ctx.Err(); err != nil {
 				log.Printf("Route add canceled after %d/%d routes: %v", done, total, err)
-				t.save()
+				saveCleanupCandidates()
 				return added, errors
 			}
-			if err := runNetshScript(ctx, []string{task.line}); err != nil {
+			if err := m.createRouteTasks(ctx, []routeTask{task}); err != nil {
 				if ctx.Err() != nil {
 					log.Printf("Route add canceled after %d/%d routes: %v", done, total, ctx.Err())
-					t.save()
+					saveCleanupCandidates()
 					return added, errors
 				}
-				if isRouteAlreadyExistsError(err) || m.isRoutePresent(task.cidr) {
+				if isRouteAlreadyExistsError(err) || routeSatisfied(m.taskPresent(task)) {
 					added++
 					t.track(task.cidr, task.family)
 					done++
@@ -622,6 +771,15 @@ func (m *Manager) addRoutesLocked(ctx context.Context, cidrs []string, progress 
 				}
 				errors++
 				log.Printf("Failed to add route %s: %v", task.cidr, err)
+				done++
+				reportProgress(progress, done, total)
+				continue
+			}
+			if present, known := m.taskPresent(task); known && !present {
+				// 单条 netsh 也返回了 0，但路由表里仍然没有：宁可记一次失败，
+				// 也不要让上层以为分流已经完整生效。
+				errors++
+				log.Printf("Route %s still missing after a successful add command", task.cidr)
 				done++
 				reportProgress(progress, done, total)
 				continue
@@ -635,6 +793,30 @@ func (m *Manager) addRoutesLocked(ctx context.Context, cidrs []string, progress 
 	}
 	t.save()
 	return added, errors
+}
+
+// taskPresent 用任务自己的目标核对路由是否存在。known=false 表示没法查
+// （测试替身或读表失败），调用方按“可以接受”处理。
+func (m *Manager) taskPresent(task routeTask) (present bool, known bool) {
+	if !m.batchVerificationEnabled() {
+		return false, false
+	}
+	return m.routeEntryPresent(task.cidr, task.gateway, task.interfaceIndex)
+}
+
+func containsTask(tasks []routeTask, target routeTask) bool {
+	for _, task := range tasks {
+		if task.cidr == target.cidr {
+			return true
+		}
+	}
+	return false
+}
+
+// routeSatisfied 判断一次写入/删除的结果是否可以接受：查到状态就按状态，
+// 完全没法查（测试替身或读表失败）时按成功处理，不制造假失败。
+func routeSatisfied(present, known bool) bool {
+	return !known || present
 }
 
 func (m *Manager) RemoveAllRoutes() (removed int, errors int) {
@@ -662,7 +844,13 @@ func (m *Manager) removeAllRoutesLocked(ctx context.Context, progress ProgressFu
 	remaining := make([]routeTask, 0)
 	for _, cidr := range routes {
 		if line, ok := netshDeleteLine(cidr, m.gatewayFor(cidr), m.interfaceIndexFor(cidr)); ok {
-			tasks = append(tasks, routeTask{cidr: cidr, line: line, family: routeFamily(cidr)})
+			tasks = append(tasks, routeTask{
+				cidr:           cidr,
+				line:           line,
+				family:         routeFamily(cidr),
+				gateway:        m.gatewayFor(cidr),
+				interfaceIndex: m.interfaceIndexFor(cidr),
+			})
 		} else {
 			errors++
 			remaining = append(remaining, routeTask{cidr: cidr, family: routeFamily(cidr)})
@@ -699,26 +887,29 @@ func (m *Manager) removeRoutesBatchLocked(
 			end = len(tasks)
 		}
 		chunk := tasks[start:end]
-		lines := routeTaskLines(chunk)
-		if err := runNetshScript(ctx, lines); err == nil {
-			removed += len(chunk)
-			*done += len(chunk)
-			reportProgress(progress, *done, total)
-			continue
+		pending := chunk
+		if err := m.deleteRouteTasks(ctx, chunk); err == nil {
+			// 删除同样要回读核对：netsh -f 退出码为 0 不代表每一条都删掉了。
+			gone, lingering := m.verifyDeletedTasks(chunk)
+			if gone > 0 {
+				removed += gone
+				*done += gone
+				reportProgress(progress, *done, total)
+			}
+			if len(lingering) == 0 {
+				continue
+			}
+			log.Printf("Route batch delete reported success but %d/%d routes are still present, retrying them individually", len(lingering), len(chunk))
+			pending = lingering
 		} else if ctx.Err() != nil {
 			log.Printf("Route cleanup canceled after %d/%d routes: %v", *done, total, ctx.Err())
 			remaining = append(remaining, tasks[start:]...)
 			return removed, errors, remaining
-		} else if isRouteMissingError(err) {
-			removed += len(chunk)
-			*done += len(chunk)
-			reportProgress(progress, *done, total)
-			continue
 		} else {
 			log.Printf("Route batch delete failed (%d-%d/%d), retrying individually: %v", start+1, end, len(tasks), err)
 		}
 
-		for _, task := range chunk {
+		for _, task := range pending {
 			if err := ctx.Err(); err != nil {
 				log.Printf("Route cleanup canceled after %d/%d routes: %v", *done, total, err)
 				remaining = append(remaining, task)
@@ -726,7 +917,7 @@ func (m *Manager) removeRoutesBatchLocked(
 				remaining = append(remaining, tasks[end:]...)
 				return removed, errors, remaining
 			}
-			if err := runNetshScript(ctx, []string{task.line}); err != nil {
+			if err := m.deleteRouteTasks(ctx, []routeTask{task}); err != nil {
 				if ctx.Err() != nil {
 					log.Printf("Route cleanup canceled after %d/%d routes: %v", *done, total, ctx.Err())
 					remaining = append(remaining, task)
@@ -734,7 +925,7 @@ func (m *Manager) removeRoutesBatchLocked(
 					remaining = append(remaining, tasks[end:]...)
 					return removed, errors, remaining
 				}
-				if isRouteMissingError(err) || !m.isRoutePresent(task.cidr) {
+				if isRouteMissingError(err) || routeSatisfied(m.taskGone(task)) {
 					removed++
 					*done++
 					reportProgress(progress, *done, total)
@@ -747,12 +938,53 @@ func (m *Manager) removeRoutesBatchLocked(
 				reportProgress(progress, *done, total)
 				continue
 			}
+			if present, known := m.taskPresent(task); known && present {
+				// 命令返回 0 但路由还在：保留在待清理列表里，不能当作已删除。
+				errors++
+				remaining = append(remaining, task)
+				log.Printf("Route %s is still present after a successful delete command", task.cidr)
+				*done++
+				reportProgress(progress, *done, total)
+				continue
+			}
 			removed++
 			*done++
 			reportProgress(progress, *done, total)
 		}
 	}
 	return removed, errors, remaining
+}
+
+// taskGone 用任务自己的目标核对路由是否已经不在表里；known=false 表示没法查。
+func (m *Manager) taskGone(task routeTask) (gone bool, known bool) {
+	present, known := m.taskPresent(task)
+	return !present, known
+}
+
+// verifyDeletedTasks 回读一批路由的真实状态：确认已消失的条数，以及仍然存在的任务。
+func (m *Manager) verifyDeletedTasks(tasks []routeTask) (gone int, lingering []routeTask) {
+	if !m.batchVerificationEnabled() {
+		return len(tasks), nil
+	}
+	lingering = append([]routeTask(nil), tasks...)
+	for attempt := 0; attempt < routeVerifyAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(routeVerifyRetryDelay)
+		}
+		still := make([]routeTask, 0, len(lingering))
+		for _, task := range lingering {
+			present, known := m.taskPresent(task)
+			if !known || !present {
+				continue
+			}
+			still = append(still, task)
+		}
+		lingering = still
+		if len(lingering) == 0 {
+			break
+		}
+	}
+	return len(tasks) - len(lingering), lingering
 }
 
 func reportProgress(progress ProgressFunc, done, total int) {
@@ -767,76 +999,6 @@ func routeTaskLines(tasks []routeTask) []string {
 		lines = append(lines, task.line)
 	}
 	return lines
-}
-
-func routePrintOutput(ctx context.Context, family int, cidr string) (string, bool) {
-	network, _, err := parseCIDR(cidr)
-	if err != nil {
-		return "", false
-	}
-	ctx, cancel := context.WithTimeout(ctx, routePrintTimeout)
-	defer cancel()
-
-	args := []string{"print"}
-	switch family {
-	case 6:
-		args = append(args, "-6", network)
-	case 4:
-		args = append(args, "-4", network)
-	default:
-		return "", false
-	}
-	cmd := exec.CommandContext(ctx, "route", args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return "", false
-	}
-	if err != nil {
-		return "", false
-	}
-	return string(output), true
-}
-
-func routePrefixesFromOutput(output string) map[string]struct{} {
-	prefixes := make(map[string]struct{})
-	for _, field := range strings.Fields(output) {
-		field = strings.Trim(field, " \t\r\n,;")
-		if strings.HasPrefix(strings.ToLower(field), "prefix=") {
-			field = field[len("prefix="):]
-		}
-		if key, ok := canonicalCIDR(field); ok {
-			prefixes[key] = struct{}{}
-		}
-	}
-	return prefixes
-}
-
-func routeOutputHasCIDR(output, cidr string) bool {
-	key, ok := canonicalCIDR(cidr)
-	if !ok {
-		return false
-	}
-	_, exists := routePrefixesFromOutput(output)[key]
-	return exists
-}
-
-func routePrintOutputHasCIDR(output, cidr string) bool {
-	network, prefix, err := parseCIDR(cidr)
-	if err != nil {
-		return false
-	}
-	if isIPv4CIDR(cidr) {
-		mask := prefixToMask(prefix)
-		for _, line := range strings.Split(output, "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && fields[0] == network && fields[1] == mask {
-				return true
-			}
-		}
-		return false
-	}
-	return routeOutputHasCIDR(output, cidr)
 }
 
 func isRouteMissingError(err error) bool {
@@ -1207,12 +1369,11 @@ func (m *Manager) AreRoutesApplied(expected []string) (bool, int) {
 	return true, len(routes)
 }
 
+// isRoutePresent 判断某条直连路由是否在系统表里。用 IP Helper 精确查询
+// （接口 + 前缀 + 下一跳），不再启动 `route print` 再去解析本地化文本。
 func (m *Manager) isRoutePresent(cidr string) bool {
-	output, ok := routePrintOutput(context.Background(), routeFamily(cidr), cidr)
-	if !ok {
-		return false
-	}
-	return routePrintOutputHasCIDR(output, cidr)
+	present, known := m.routeEntryPresent(cidr, m.gatewayFor(cidr), m.interfaceIndexFor(cidr))
+	return known && present
 }
 
 func (m *Manager) GetAppliedRouteCount() int {

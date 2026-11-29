@@ -6,11 +6,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/user/anyconnect-split/internal/config"
-	"github.com/user/anyconnect-split/internal/monitor"
 	"github.com/user/anyconnect-split/internal/tun"
 )
 
@@ -33,27 +33,6 @@ func TestRunTrayLoopKeepsCallbackOnOneOSThread(t *testing.T) {
 	}
 }
 
-func TestShouldRefreshAfterIPDBUpdateSkipsInactiveTun(t *testing.T) {
-	if shouldRefreshAfterIPDBUpdate(true, monitor.StateActive, true, false) {
-		t.Fatal("inactive TUN backend should not refresh immediately after IPDB update")
-	}
-}
-
-func TestShouldRefreshAfterIPDBUpdateAllowsActiveTunAndStaticRoutes(t *testing.T) {
-	if !shouldRefreshAfterIPDBUpdate(true, monitor.StateActive, true, true) {
-		t.Fatal("active TUN backend should refresh after IPDB update")
-	}
-	if !shouldRefreshAfterIPDBUpdate(true, monitor.StateConnected, false, false) {
-		t.Fatal("static route backend should refresh when monitor state is connected")
-	}
-	if shouldRefreshAfterIPDBUpdate(false, monitor.StateActive, true, true) {
-		t.Fatal("disabled split tunnel should not refresh after IPDB update")
-	}
-	if shouldRefreshAfterIPDBUpdate(true, monitor.StateIdle, false, false) {
-		t.Fatal("idle VPN state should not refresh after IPDB update")
-	}
-}
-
 func TestShortcutIconUsesCacheBustingFileName(t *testing.T) {
 	got := filepath.Base(shortcutIconPath(`C:\App`))
 	if got != shortcutIconFileName {
@@ -61,6 +40,41 @@ func TestShortcutIconUsesCacheBustingFileName(t *testing.T) {
 	}
 	if got == "app.ico" {
 		t.Fatal("shortcut icon should not reuse app.ico because Windows caches existing shortcut icons aggressively")
+	}
+}
+
+func TestTruncateRunesKeepsUTF8ValidForLongChineseText(t *testing.T) {
+	long := strings.Repeat("连接失败请检查账号密码", 200)
+	got := truncateRunes(long, errorDialogRuneLimit)
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated text is not valid UTF-8: %q", got)
+	}
+	if runes := []rune(got); len(runes) != errorDialogRuneLimit+1 {
+		t.Fatalf("truncated rune count = %d, want %d (limit + ellipsis)", len(runes), errorDialogRuneLimit+1)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated text should end with an ellipsis, got %q", got)
+	}
+}
+
+func TestTruncateRunesLeavesShortAndBoundaryTextUntouched(t *testing.T) {
+	short := "VPN 认证失败：请检查账号/密码是否正确。"
+	if got := truncateRunes(short, errorDialogRuneLimit); got != short {
+		t.Fatalf("short text changed: %q", got)
+	}
+	exact := strings.Repeat("中", errorDialogRuneLimit)
+	if got := truncateRunes(exact, errorDialogRuneLimit); got != exact {
+		t.Fatalf("text at exactly the limit should not be truncated")
+	}
+	if got := truncateRunes("abc", 0); got != "" {
+		t.Fatalf("limit 0 = %q, want empty string", got)
+	}
+}
+
+func TestTruncateRunesKeepsStaleTunMessageIntact(t *testing.T) {
+	message := connectionFailureMessage(errors.New("sing-box exited before TUN became ready"))
+	if got := truncateRunes(message, errorDialogRuneLimit); got != message {
+		t.Fatalf("stale TUN message was truncated: %q", got)
 	}
 }
 
@@ -79,10 +93,10 @@ func TestConnectionFailureMessageExplainsStaleTunInsteadOfSuggestingNodeChange(t
 	}
 }
 
-func TestConnectionFailureMessageKeepsNodeAdviceForGenericFailure(t *testing.T) {
-	message := connectionFailureMessage(errors.New("authentication failed"))
-	if !strings.Contains(message, "换个节点") {
-		t.Fatalf("generic connection failure should keep node advice, got %q", message)
+func TestConnectionFailureMessageDoesNotGuessCauseOfUnknownFailure(t *testing.T) {
+	message := connectionFailureMessage(errors.New("unclassified backend failure"))
+	if strings.Contains(message, "换个节点") || !strings.Contains(message, "查看日志") {
+		t.Fatalf("unknown connection failure should direct users to its actual log evidence, got %q", message)
 	}
 }
 

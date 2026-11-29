@@ -22,22 +22,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
-import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import com.msitools.anyconnectmobile.core.ClientPreferences
@@ -50,12 +43,15 @@ import com.msitools.anyconnectmobile.core.SmartSelectionPolicy
 import com.msitools.anyconnectmobile.core.SmartSelectionTransaction
 import com.msitools.anyconnectmobile.core.VpnSite
 import com.msitools.anyconnectmobile.core.VpnSiteCatalog
-import com.msitools.anyconnectmobile.core.WhitelistRuleExpander
-import com.msitools.anyconnectmobile.core.contactAuthorPresentation
 import com.msitools.anyconnectmobile.service.AnyConnectVpnService
 import com.msitools.anyconnectmobile.service.OpenConnectInfo
 import com.msitools.anyconnectmobile.service.VpnStatusHub
 import com.msitools.anyconnectmobile.service.VpnStatusUpdate
+import com.msitools.anyconnectmobile.ui.GuardianUi
+import com.msitools.anyconnectmobile.core.ChinaIpDatabase
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 import java.net.InetSocketAddress
 import java.net.URI
@@ -65,31 +61,24 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private val sites = VpnSiteCatalog.defaultSites()
     private lateinit var prefs: ClientPreferences
-    private lateinit var siteSpinner: Spinner
-    private lateinit var modeSpinner: Spinner
+    private lateinit var ui: GuardianUi
+    private var selectedSite = VpnSiteCatalog.defaultSite()
     private lateinit var usernameInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var statusView: TextView
     private lateinit var loginProgress: ProgressBar
     private lateinit var progressLabel: TextView
-    private lateinit var formCardView: View
-    private lateinit var connectedCardView: View
-    private lateinit var loginContactView: View
-    private lateinit var mainContactButton: View
-    private lateinit var connectedNodeView: TextView
-    private lateinit var connectedModeView: TextView
-    private lateinit var downloadSpeedView: TextView
-    private lateinit var uploadSpeedView: TextView
     private lateinit var smartSelectButton: Button
     private lateinit var restoreNormalButton: Button
-    private lateinit var rulesTitleView: TextView
-    private lateinit var rulesSummaryView: TextView
+    private var connecting = false
+    private var updatingIpDatabase = false
+    private val ipDatabase by lazy { ChinaIpDatabase(this) }
     private var domesticDirectRules: String = ""
     private var foreignDirectRules: String = ""
     private var currentNodeName: String = ""
     private var currentMode: ConnectionMode = ConnectionMode.DOMESTIC_DIRECT
+    private var requestedMode: ConnectionMode = ConnectionMode.DOMESTIC_DIRECT
     private var isConnectedUi: Boolean = false
-    private var isRestoringSettings: Boolean = false
     private var smartRun: SmartRun? = null
     private var smartDecisionDialog: Dialog? = null
     private val connectionPageController = ConnectionPageController()
@@ -172,374 +161,98 @@ class MainActivity : Activity() {
     }
 
     private fun createView(): View {
-        val density = resources.displayMetrics.density
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(0xFFFFF7E6.toInt())
-        }
-        root.addView(ImageView(this).apply {
-            setImageResource(R.drawable.splash_healing)
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            alpha = 0.92f
-        }, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        ))
-
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-        }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(26), dp(18), dp(104))
-        }
-        scroll.addView(content)
-        root.addView(scroll)
-
-        content.addView(heroCard(), matchWidth())
-        formCardView = formCard()
-        connectedCardView = connectedCard().apply { visibility = View.GONE }
-        content.addView(formCardView, marginTop(18))
-        content.addView(connectedCardView, marginTop(18))
-        content.addView(rulesCard(), marginTop(14))
-        content.addView(statusCard(), marginTop(14))
-        loginContactView = loginContactCard()
-        content.addView(loginContactView, marginTop(14))
-
-        mainContactButton = Button(this).apply {
-            text = getString(R.string.contact_link)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF4F9F61.toInt(), dp(18).toFloat(), 0x00000000)
-            elevation = dp(10).toFloat()
-            visibility = View.GONE
-            setOnClickListener { showContactDialog() }
-        }
-        root.addView(mainContactButton, FrameLayout.LayoutParams(dp(132), dp(52)).apply {
-            gravity = Gravity.END or Gravity.BOTTOM
-            marginEnd = dp(18)
-            bottomMargin = dp(18)
+        ui = GuardianUi(this, sites, object : GuardianUi.Actions {
+            override fun connect() = beginConnect()
+            override fun disconnect() = stopVpnService()
+            override fun changeSite(site: VpnSite) {
+                val reconnect = isConnectedUi || connecting
+                selectedSite = site
+                persistSettings()
+                renderConnection()
+                if (reconnect) startVpnService()
+            }
+            override fun changeMode(mode: ConnectionMode) {
+                val reconnect = isConnectedUi || connecting
+                requestedMode = mode
+                persistSettings()
+                renderConnection()
+                if (reconnect) startVpnService()
+            }
+            override fun smartSelection() = onSmartSelectionPressed()
+            override fun restoreNormal() = restoreNormalLine()
+            override fun isSmartRunning() = smartRun != null
+            override fun rules(mode: ConnectionMode) = rulesFor(mode)
+            override fun saveRules(mode: ConnectionMode, text: String) {
+                setRulesFor(mode, text)
+                persistSettings()
+            }
+            override fun contact() = showContactDialog()
+            override fun updateIpDatabase() = showIpDatabase()
+            override fun exit() { stopVpnService(); finishAndRemoveTask() }
         })
-
+        val root = ui.createView()
+        usernameInput = ui.usernameInput
+        passwordInput = ui.passwordInput
+        statusView = ui.statusView
+        loginProgress = ui.loginProgress
+        progressLabel = ui.progressLabel
+        smartSelectButton = ui.smartSelectButton
+        restoreNormalButton = ui.restoreNormalButton
         return root
     }
 
-    private fun heroCard(): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = rounded(0xF5FFF8DF.toInt(), dp(26).toFloat(), 0xAAFFFFFF.toInt())
-            elevation = dp(6).toFloat()
-        }
-        row.addView(ImageView(this).apply {
-            setImageResource(R.drawable.brand_forest_guardian)
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(0xCCFFFFFF.toInt(), dp(22).toFloat(), 0x88D6E8BE.toInt())
-            clipToOutline = false
-        }, LinearLayout.LayoutParams(dp(78), dp(78)))
-
-        val copy = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, 0, 0)
-        }
-        copy.addView(TextView(this).apply {
-            text = getString(R.string.title)
-            textSize = 25f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(0xFF365C34.toInt())
-        })
-        copy.addView(TextView(this).apply {
-            text = getString(R.string.subtitle)
-            textSize = 14f
-            setTextColor(0xFF6F8059.toInt())
-            setPadding(0, dp(5), 0, 0)
-        })
-        row.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        return row
+    @Deprecated("Uses Activity navigation on the current platform UI")
+    override fun onBackPressed() {
+        if (!ui.backToConnection()) super.onBackPressed()
     }
 
-    private fun formCard(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = rounded(0xF2FFFDF4.toInt(), dp(28).toFloat(), 0xCCFFFFFF.toInt())
-            elevation = dp(8).toFloat()
-        }
-        card.addView(label(getString(R.string.site_hint)))
-        siteSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                sites.map { "☁  ${it.name}" },
-            )
-            setSelection(sites.indexOfFirst { it.name == VpnSiteCatalog.defaultSite().name }.coerceAtLeast(0))
-            background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        card.addView(siteSpinner, fieldLayout())
-        card.addView(label("连接模式"))
-        modeSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                ConnectionMode.entriesForUi.map { it.label },
-            )
-            setSelection(0)
-            background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-            setPadding(dp(12), 0, dp(12), 0)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    currentMode = selectedMode()
-                    refreshRulesCardForMode(currentMode)
-                }
+    private fun renderConnection() {
+        val displayedSite = if (isConnectedUi) sites.firstOrNull { it.name == currentNodeName } ?: selectedSite else selectedSite
+        ui.render(displayedSite, if (isConnectedUi && !connecting) currentMode else requestedMode, isConnectedUi, connecting)
+    }
 
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+    private fun showIpDatabase() {
+        if (updatingIpDatabase) {
+            Toast.makeText(this, "IP 数据库正在更新", Toast.LENGTH_SHORT).show(); return
+        }
+        updatingIpDatabase = true
+        thread(name = "android-ipdb-read") {
+            val current = try {
+                ipDatabase.readStatus()?.let { status ->
+                    val time = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(status.updatedAtMs))
+                    "已缓存 ${status.count} 条，最后下载时间：$time"
+                } ?: "尚未下载"
+            } catch (error: java.io.IOException) {
+                "缓存读取失败：${error.message}"
+            }
+            uiHandler.post {
+                updatingIpDatabase = false
+                if (isFinishing || isDestroyed) return@post
+                AlertDialog.Builder(this).setTitle("IP 数据库")
+                    .setMessage("$current\n\n来源：APNIC\n${ChinaIpDatabase.SOURCE}\n\n与当前电脑端一致：下载并缓存国家 IP 段，现有白名单路由不使用此库。")
+                    .setNegativeButton("关闭", null).setPositiveButton("更新数据库") { _, _ -> updateIpDatabase() }.show()
             }
         }
-        card.addView(modeSpinner, fieldLayout())
-        usernameInput = EditText(this).apply {
-            hint = getString(R.string.username_hint)
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT
-            setFieldStyle()
-        }
-        card.addView(usernameInput, fieldLayout())
-        passwordInput = EditText(this).apply {
-            hint = getString(R.string.password_hint)
-            setSingleLine(true)
-            setFieldStyle()
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            transformationMethod = PasswordTransformationMethod.getInstance()
-        }
-        card.addView(passwordInput, fieldLayout())
-
-        loginProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            progressTintList = ColorStateList.valueOf(0xFF73B56E.toInt())
-            progressBackgroundTintList = ColorStateList.valueOf(0xFFE9F0D8.toInt())
-            visibility = View.GONE
-        }
-        card.addView(loginProgress, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(10),
-        ).apply {
-            topMargin = dp(12)
-        })
-        progressLabel = TextView(this).apply {
-            textSize = 13f
-            setTextColor(0xFF6B7F55.toInt())
-            visibility = View.GONE
-            setPadding(0, dp(8), 0, 0)
-        }
-        card.addView(progressLabel, matchWidth())
-
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(16), 0, 0)
-        }
-        buttons.addView(Button(this).apply {
-            text = getString(R.string.connect)
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF5FAF6C.toInt(), dp(20).toFloat(), 0x00000000)
-            setOnClickListener { beginConnect() }
-        }, LinearLayout.LayoutParams(0, dp(52), 1f))
-        buttons.addView(Button(this).apply {
-            text = getString(R.string.disconnect)
-            setTextColor(0xFF4C6A3E.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(20).toFloat(), 0xFFE2C579.toInt())
-            setOnClickListener { stopVpnService() }
-        }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-            leftMargin = dp(10)
-        })
-        card.addView(buttons, matchWidth())
-        return card
     }
 
-    private fun connectedCard(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = rounded(0xF2E9FFE8.toInt(), dp(30).toFloat(), 0xDDFFFFFF.toInt())
-            elevation = dp(8).toFloat()
-        }
-        card.addView(TextView(this).apply {
-            text = "森林隧道已连通"
-            textSize = 24f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(0xFF315F3B.toInt())
-        }, matchWidth())
-        card.addView(TextView(this).apply {
-            text = "小精灵正在守护当前网络小路"
-            textSize = 14f
-            setTextColor(0xFF6D8059.toInt())
-            setPadding(0, dp(4), 0, dp(12))
-        }, matchWidth())
-
-        val speedRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        downloadSpeedView = metricCard("当前下载", "0 B/s")
-        uploadSpeedView = metricCard("当前上传", "0 B/s")
-        speedRow.addView(downloadSpeedView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        speedRow.addView(uploadSpeedView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = dp(10)
-        })
-        card.addView(speedRow, matchWidth())
-
-        connectedNodeView = infoLine("当前节点", "未连接")
-        connectedModeView = infoLine("当前模式", ConnectionMode.DOMESTIC_DIRECT.label)
-        card.addView(connectedNodeView, marginTop(12))
-        card.addView(connectedModeView, marginTop(8))
-
-        val firstRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(16), 0, 0)
-        }
-        firstRow.addView(Button(this).apply {
-            text = "断开连接"
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF4F9C62.toInt(), dp(20).toFloat(), 0x00000000)
-            setOnClickListener { stopVpnService() }
-        }, LinearLayout.LayoutParams(0, dp(52), 1f))
-        firstRow.addView(Button(this).apply {
-            text = "切换节点"
-            setTextColor(0xFF4C6A3E.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(20).toFloat(), 0xFFE2C579.toInt())
-            setOnClickListener { openSiteSelection() }
-        }, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-            leftMargin = dp(10)
-        })
-        card.addView(firstRow, matchWidth())
-
-        card.addView(Button(this).apply {
-            text = "切换模式"
-            setTextColor(0xFF315F3B.toInt())
-            background = rounded(0xFFE3F4D8.toInt(), dp(20).toFloat(), 0xFFA8D39A.toInt())
-            setOnClickListener { toggleModeAndReconnect() }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
-            topMargin = dp(10)
-        })
-        smartSelectButton = Button(this).apply {
-            text = "ChatGPT/Codex 智能选线"
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF238EA8.toInt(), dp(20).toFloat(), 0x00000000)
-            setOnClickListener { onSmartSelectionPressed() }
-        }
-        card.addView(smartSelectButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
-            topMargin = dp(10)
-        })
-        restoreNormalButton = Button(this).apply {
-            text = "恢复常用线路"
-            setTextColor(0xFF315F3B.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(20).toFloat(), 0xFFE2C579.toInt())
-            visibility = View.GONE
-            setOnClickListener { restoreNormalLine() }
-        }
-        card.addView(restoreNormalButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
-            topMargin = dp(10)
-        })
-        return card
-    }
-
-    private fun rulesCard(): View {
-        val openRules = View.OnClickListener { showRulesDialog(currentMode) }
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = rounded(0xECFFFDF8.toInt(), dp(22).toFloat(), 0xAAFFFFFF.toInt())
-            isClickable = true
-            isFocusable = true
-            contentDescription = "查看完整白名单"
-            setOnClickListener(openRules)
-        }
-        rulesTitleView = label(ConnectionMode.DOMESTIC_DIRECT.ruleTitle).apply {
-            isClickable = true
-            setOnClickListener(openRules)
-        }
-        card.addView(rulesTitleView, matchWidth())
-        rulesSummaryView = TextView(this).apply {
-            textSize = 14f
-            setTextColor(0xFF586C45.toInt())
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-            text = "还没有添加白名单。点击下方按钮添加。"
-            isClickable = true
-            isFocusable = true
-            contentDescription = "查看完整白名单"
-            setOnClickListener(openRules)
-        }
-        card.addView(rulesSummaryView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            topMargin = dp(8)
-        })
-        card.addView(Button(this).apply {
-            text = "查看 / 添加白名单"
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF6AAE72.toInt(), dp(18).toFloat(), 0x00000000)
-            setOnClickListener(openRules)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
-            topMargin = dp(10)
-        })
-        return card
-    }
-
-    private fun statusCard(): View {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = rounded(0xEFFFFDF8.toInt(), dp(22).toFloat(), 0xAAFFFFFF.toInt())
-        }
-        statusView = TextView(this).apply {
-            text = getString(R.string.initial_status) + "\n" + OpenConnectInfo.versionSummary()
-            textSize = 13f
-            setTextColor(0xFF52604A.toInt())
-            setTextIsSelectable(true)
-        }
-        card.addView(statusView, matchWidth())
-        return card
-    }
-
-    private fun loginContactCard(): View {
-        val qrSize = minOf(resources.displayMetrics.widthPixels - dp(96), dp(300))
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(18), dp(18), dp(20))
-            background = rounded(0xEFFFFDF2.toInt(), dp(24).toFloat(), 0xAAFFFFFF.toInt())
-            elevation = dp(4).toFloat()
-            addView(TextView(this@MainActivity).apply {
-                text = getString(R.string.contact_link)
-                textSize = 19f
-                gravity = Gravity.CENTER
-                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-                setTextColor(0xFF315F3B.toInt())
-            }, matchWidth())
-            addView(TextView(this@MainActivity).apply {
-                text = getString(R.string.contact_scan_hint)
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(0xFF6B7F55.toInt())
-                setPadding(0, dp(6), 0, dp(14))
-            }, matchWidth())
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.wechat_contact_qr)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                adjustViewBounds = true
-                background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }, LinearLayout.LayoutParams(qrSize, qrSize))
-            addView(TextView(this@MainActivity).apply {
-                text = getString(R.string.contact_value)
-                textSize = 16f
-                gravity = Gravity.CENTER
-                typeface = Typeface.MONOSPACE
-                setTextColor(0xFF4F6D42.toInt())
-                setPadding(0, dp(14), 0, 0)
-            }, matchWidth())
+    private fun updateIpDatabase() {
+        if (updatingIpDatabase) return
+        updatingIpDatabase = true
+        val progress = AlertDialog.Builder(this).setTitle("正在更新 IP 数据库")
+            .setMessage("正在下载并校验 APNIC 数据，请稍候…")
+            .setPositiveButton("后台继续", null).create()
+        progress.show()
+        thread(name = "android-ipdb-update") {
+            val result = runCatching { ipDatabase.update() }
+            uiHandler.post {
+                updatingIpDatabase = false
+                if (isFinishing || isDestroyed) return@post
+                progress.dismiss()
+                result.fold(
+                    onSuccess = { status -> ui.showTextDialog("更新成功", "已校验并保存 ${status.count} 条。\n来源：APNIC\n\n此操作没有改变当前路由。") },
+                    onFailure = { error -> ui.showTextDialog("更新失败", "${error.message}\n\n请检查缓存状态后重试，没有切换其他来源。") },
+                )
+            }
         }
     }
 
@@ -580,7 +293,7 @@ class MainActivity : Activity() {
     }
 
     private fun startVpnService() {
-        val site = sites[siteSpinner.selectedItemPosition]
+        val site = selectedSite
         currentNodeName = site.name
         currentMode = selectedMode()
         persistSettings()
@@ -605,6 +318,8 @@ class MainActivity : Activity() {
         } else {
             startService(intent)
         }
+        connecting = true
+        renderConnection()
         setProgressStep(78, progress)
         statusView.text = "正在连接：${site.name}\n${OpenConnectInfo.versionSummary()}"
     }
@@ -614,7 +329,7 @@ class MainActivity : Activity() {
             restoreSmartOriginal("用户取消智能选线")
             return
         }
-        if (!isConnectedUi || !isVpnActive()) {
+        if (!isConnectedUi || connecting || !isVpnActive()) {
             Toast.makeText(this, "请先连接 VPN，再开始智能选线", Toast.LENGTH_SHORT).show()
             return
         }
@@ -628,8 +343,8 @@ class MainActivity : Activity() {
 
     private fun beginSmartSelection() {
         val settings = prefs.load()
-        val original = sites.firstOrNull { it.name == currentNodeName }
-            ?: sites.firstOrNull { it.name == settings.siteName }
+        val original = VpnSiteCatalog.findPreferred(currentNodeName)
+            ?: VpnSiteCatalog.findPreferred(settings.siteName)
             ?: return
         val run = SmartRun(
             originalSite = original,
@@ -836,20 +551,20 @@ class MainActivity : Activity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(22), dp(22), dp(18))
-            background = rounded(0xFFFFFDF2.toInt(), dp(28).toFloat(), 0xFFFFFFFF.toInt())
+            background = rounded(0xFFFFFEF8.toInt(), dp(28).toFloat(), 0xFFFFFFFF.toInt())
         }
         card.addView(TextView(this).apply {
             text = "推荐：${candidate.name}"
             textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF315F3B.toInt())
+            setTextColor(0xFF0D4238.toInt())
         }, matchWidth())
         card.addView(TextView(this).apply {
             text = "ChatGPT/OpenAI：${metrics.successes}/${metrics.attempts}\n" +
                 "中位：${metrics.medianMs} ms　最慢：${metrics.slowestMs} ms\n" +
                 "出口：${metrics.exitIp} / ${metrics.exitRegion}"
             textSize = 15f
-            setTextColor(0xFF4D6940.toInt())
+            setTextColor(0xFF6D7D85.toInt())
             setPadding(0, dp(12), 0, dp(12))
         }, matchWidth())
         val countdown = TextView(this).apply {
@@ -862,13 +577,13 @@ class MainActivity : Activity() {
         row.addView(Button(this).apply {
             text = "立即采用"
             setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF238EA8.toInt(), dp(18).toFloat(), 0x00000000)
+            background = rounded(0xFF0D87A1.toInt(), dp(18).toFloat(), 0x00000000)
             setOnClickListener { acceptSmartRecommendation(run, candidate) }
         }, LinearLayout.LayoutParams(0, dp(50), 1f))
         row.addView(Button(this).apply {
             text = "恢复原线路"
-            setTextColor(0xFF4C6A3E.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(18).toFloat(), 0xFFE2C579.toInt())
+            setTextColor(0xFF0D4238.toInt())
+            background = rounded(0xFFF0F9F5.toInt(), dp(18).toFloat(), 0xFFDCE5DF.toInt())
             setOnClickListener { restoreSmartOriginal("用户选择恢复原线路") }
         }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { leftMargin = dp(10) })
         card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -897,7 +612,7 @@ class MainActivity : Activity() {
         prefs.acceptSmartSelection(run.originalSite, candidate)
         prefs.markSmartSelected(candidate.name)
         prefs.clearSmartTransaction()
-        sites.indexOfFirst { it.name == candidate.name }.takeIf { it >= 0 }?.let(siteSpinner::setSelection)
+        selectedSite = candidate
         currentNodeName = candidate.name
         finishSmartRun("已采用推荐线路：${candidate.name}")
     }
@@ -947,7 +662,7 @@ class MainActivity : Activity() {
             .setNegativeButton("取消", null)
             .setPositiveButton("恢复") { _, _ ->
                 prefs.clearSmartMode(normal)
-                sites.indexOfFirst { it.name == normal.name }.takeIf { it >= 0 }?.let(siteSpinner::setSelection)
+                selectedSite = normal
                 currentNodeName = normal.name
                 connectSite(normal, currentMode, "正在恢复常用线路：${normal.name}")
                 updateSmartControls(false)
@@ -991,21 +706,16 @@ class MainActivity : Activity() {
     }
 
     private fun restoreSavedSettings() {
-        isRestoringSettings = true
         val settings = prefs.load()
         domesticDirectRules = settings.domesticDirectRules
         foreignDirectRules = settings.foreignDirectRules
         usernameInput.setText(settings.username)
         passwordInput.setText(settings.password)
-        sites.indexOfFirst { it.name == settings.siteName }
-            .takeIf { it >= 0 }
-            ?.let { siteSpinner.setSelection(it) }
-        ConnectionMode.entriesForUi.indexOf(settings.mode)
-            .takeIf { it >= 0 }
-            ?.let { modeSpinner.setSelection(it) }
+        // 用目录查找而不是只比对名字：旧版本里已合并掉的重复站点名要对应到保留的同地址站点。
+        VpnSiteCatalog.findPreferred(settings.siteName)?.let { selectedSite = it }
         currentMode = settings.mode
-        refreshRulesCardForMode(currentMode)
-        isRestoringSettings = false
+        requestedMode = settings.mode
+        refreshRulesPage()
         if (settings.isConnectionFresh()) {
             showConnectedPage(
                 nodeName = settings.lastNodeName.ifBlank { settings.siteName },
@@ -1019,6 +729,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleStatusUpdate(update: VpnStatusUpdate) {
+        ui.recordEvent(update)
         handleSmartStatus(update)
         if (smartRun != null && update.state in setOf(
                 AnyConnectVpnService.STATE_FAILED,
@@ -1031,6 +742,8 @@ class MainActivity : Activity() {
         val mode = ConnectionMode.fromStored(update.modeName)
         when (update.state) {
             AnyConnectVpnService.STATE_CONNECTING -> {
+                connecting = true
+                renderConnection()
                 setProgressStep(82, update.message.ifBlank { "正在认证…" })
             }
             AnyConnectVpnService.STATE_CONNECTED -> {
@@ -1085,12 +798,12 @@ class MainActivity : Activity() {
     }
 
     private fun persistSettings() {
-        val site = sites[siteSpinner.selectedItemPosition]
+        val site = selectedSite
         prefs.saveSettings(
             username = usernameInput.text.toString(),
             password = passwordInput.text.toString(),
             site = site,
-            mode = currentMode,
+            mode = requestedMode,
             domesticDirectRules = domesticDirectRules,
             foreignDirectRules = foreignDirectRules,
         )
@@ -1111,15 +824,11 @@ class MainActivity : Activity() {
         return connectedState && (fresh || isVpnActive())
     }
 
-    private fun selectedMode(): ConnectionMode =
-        ConnectionMode.entriesForUi.getOrElse(modeSpinner.selectedItemPosition) {
-            ConnectionMode.DOMESTIC_DIRECT
-        }
+    private fun selectedMode(): ConnectionMode = requestedMode
 
-    private fun refreshRulesCardForMode(mode: ConnectionMode) {
-        if (!::rulesSummaryView.isInitialized || !::rulesTitleView.isInitialized) return
-        rulesTitleView.text = mode.ruleTitle
-        rulesSummaryView.text = summarizeRules(mode)
+    private fun refreshRulesPage() {
+        renderConnection()
+        ui.refreshRules()
     }
 
     private fun rulesFor(mode: ConnectionMode): String = when (mode) {
@@ -1134,235 +843,25 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun summarizeRules(mode: ConnectionMode): String {
-        val builtIn = BuiltInWhitelist.domainsFor(mode)
-        val custom = rulesFor(mode).lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-        val preview = (builtIn + custom).distinct().take(5).joinToString("\n")
-        val customText = if (custom.isEmpty()) "暂无自定义" else "自定义 ${custom.size} 条"
-        return "$preview\n… 内置 ${builtIn.size} 条，$customText"
-    }
-
     private fun showConnectedPage(nodeName: String, mode: ConnectionMode, message: String) {
         isConnectedUi = true
+        connecting = false
         currentNodeName = nodeName
         currentMode = mode
-        formCardView.visibility = View.GONE
-        connectedCardView.visibility = View.VISIBLE
-        connectedNodeView.text = "当前节点：$nodeName"
-        connectedModeView.text = "当前模式：${mode.label}"
-        applyContactAuthorPresentation(isConnected = true)
         updateSmartControls(smartRun != null)
-        refreshRulesCardForMode(mode)
-        setProgressStep(100, message)
-        statusView.text = "$message\n${OpenConnectInfo.versionSummary()}"
+        renderConnection()
+        showIdleProgress()
+        statusView.text = message
     }
 
     private fun showFormPage() {
         isConnectedUi = false
-        if (::formCardView.isInitialized) formCardView.visibility = View.VISIBLE
-        if (::connectedCardView.isInitialized) connectedCardView.visibility = View.GONE
-        applyContactAuthorPresentation(isConnected = false)
-    }
-
-    private fun openSiteSelection() {
-        if (smartRun != null) {
-            Toast.makeText(this, "智能选线进行中，请先取消", Toast.LENGTH_SHORT).show()
-            return
-        }
-        connectionPageController.requestSiteSelection()
-        showFormPage()
-    }
-
-    private fun applyContactAuthorPresentation(isConnected: Boolean) {
-        val presentation = contactAuthorPresentation(isConnected)
-        if (::loginContactView.isInitialized) {
-            loginContactView.visibility = if (presentation.showInlineQr) View.VISIBLE else View.GONE
-        }
-        if (::mainContactButton.isInitialized) {
-            mainContactButton.visibility = if (presentation.showMainButton) View.VISIBLE else View.GONE
-        }
+        connecting = false
+        renderConnection()
     }
 
     private fun updateSpeed(rxBps: Long, txBps: Long) {
-        if (!::downloadSpeedView.isInitialized || !::uploadSpeedView.isInitialized) return
-        downloadSpeedView.text = "当前下载\n${formatSpeed(rxBps)}"
-        uploadSpeedView.text = "当前上传\n${formatSpeed(txBps)}"
-    }
-
-    private fun toggleModeAndReconnect() {
-        if (smartRun != null) {
-            Toast.makeText(this, "智能选线进行中，请先取消", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val next = if (selectedMode() == ConnectionMode.DOMESTIC_DIRECT) {
-            ConnectionMode.FOREIGN_DIRECT
-        } else {
-            ConnectionMode.DOMESTIC_DIRECT
-        }
-        modeSpinner.setSelection(ConnectionMode.entriesForUi.indexOf(next))
-        currentMode = next
-        refreshRulesCardForMode(next)
-        persistSettings()
-        if (isConnectedUi) {
-            setProgressStep(36, "正在切换为${next.label}并重新连接…")
-            startVpnService()
-        }
-    }
-
-    private fun showRulesDialog(mode: ConnectionMode) {
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(20), dp(22), dp(18))
-            background = rounded(0xFFFFFDF2.toInt(), dp(28).toFloat(), 0xFFFFFFFF.toInt())
-        }
-        card.addView(TextView(this).apply {
-            text = mode.ruleTitle
-            textSize = 22f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(0xFF315F3B.toInt())
-        }, matchWidth())
-        card.addView(TextView(this).apply {
-            text = "${mode.ruleHint}\n内置白名单始终生效且不可删除；自定义条目可在下方编辑。"
-            textSize = 13f
-            setTextColor(0xFF6D8059.toInt())
-            setPadding(0, dp(6), 0, dp(12))
-        }, matchWidth())
-
-        card.addView(TextView(this).apply {
-            text = "内置白名单（${BuiltInWhitelist.domainsFor(mode).size} 条，只读）"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF4C6A3E.toInt())
-            setPadding(0, 0, 0, dp(6))
-        }, matchWidth())
-        val builtInList = TextView(this).apply {
-            text = BuiltInWhitelist.displayText(mode)
-            textSize = 13f
-            setTextColor(0xFF52604A.toInt())
-            setTextIsSelectable(true)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        card.addView(ScrollView(this).apply {
-            background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-            isFillViewport = true
-            addView(builtInList, matchWidth())
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(180)))
-
-        card.addView(TextView(this).apply {
-            text = "自定义白名单"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF4C6A3E.toInt())
-            setPadding(0, dp(10), 0, dp(6))
-        }, matchWidth())
-
-        val currentRulesInput = EditText(this).apply {
-            minLines = 2
-            maxLines = 4
-            gravity = Gravity.TOP
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setText(rulesFor(mode))
-            hint = "暂无自定义白名单"
-            setFieldStyle()
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        card.addView(currentRulesInput, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(96),
-        ))
-
-        val newRulesInput = EditText(this).apply {
-            minLines = 1
-            maxLines = 3
-            gravity = Gravity.TOP
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            hint = "新增内容，例如：google"
-            setFieldStyle()
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        card.addView(newRulesInput, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(76),
-        ).apply {
-            topMargin = dp(10)
-        })
-
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(14), 0, 0)
-        }
-        row.addView(Button(this).apply {
-            text = "取消"
-            setTextColor(0xFF4C6A3E.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(18).toFloat(), 0xFFE2C579.toInt())
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(0, dp(50), 1f))
-        row.addView(Button(this).apply {
-            text = "解析并保存"
-            setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF5FAF6C.toInt(), dp(18).toFloat(), 0x00000000)
-            setOnClickListener {
-                val result = WhitelistRuleExpander.mergeAndExpand(
-                    currentRulesInput.text.toString(),
-                    newRulesInput.text.toString(),
-                )
-                setRulesFor(mode, result.rulesText)
-                currentMode = mode
-                persistSettings()
-                refreshRulesCardForMode(mode)
-                val message = if (result.addedCount > 0) {
-                    "已解析并新增 ${result.addedCount} 条，重新连接后生效"
-                } else {
-                    "白名单已保存，重新连接后生效"
-                }
-                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                dialog.dismiss()
-            }
-        }, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
-            leftMargin = dp(10)
-        })
-        card.addView(row, matchWidth())
-
-        dialog.setContentView(card)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(0x00000000))
-        dialog.window?.setDimAmount(0.28f)
-        dialog.show()
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-    }
-
-    private fun metricCard(title: String, value: String): TextView = TextView(this).apply {
-        text = "$title\n$value"
-        textSize = 16f
-        typeface = Typeface.DEFAULT_BOLD
-        gravity = Gravity.CENTER
-        setTextColor(0xFF315F3B.toInt())
-        setPadding(dp(8), dp(14), dp(8), dp(14))
-        background = rounded(0xFFFFFFFF.toInt(), dp(22).toFloat(), 0xFFD7E9BF.toInt())
-    }
-
-    private fun infoLine(title: String, value: String): TextView = TextView(this).apply {
-        text = "$title：$value"
-        textSize = 15f
-        setTextColor(0xFF4D6940.toInt())
-        setPadding(dp(12), dp(10), dp(12), dp(10))
-        background = rounded(0xDFFFFFF7.toInt(), dp(18).toFloat(), 0x88D7E9BF.toInt())
-    }
-
-    private fun formatSpeed(bytesPerSecond: Long): String {
-        val value = bytesPerSecond.coerceAtLeast(0L).toDouble()
-        return when {
-            value >= 1024 * 1024 -> String.format("%.2f MB/s", value / 1024.0 / 1024.0)
-            value >= 1024 -> String.format("%.1f KB/s", value / 1024.0)
-            else -> "${value.toLong()} B/s"
-        }
+        ui.updateSpeed(rxBps, txBps, prefs.load().lastUpdatedAtMs)
     }
 
     private fun showContactDialog() {
@@ -1373,14 +872,14 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(22), dp(24), dp(20))
-            background = rounded(0xFFFFFDF2.toInt(), dp(28).toFloat(), 0xFFFFFFFF.toInt())
+            background = rounded(0xFFFFFEF8.toInt(), dp(28).toFloat(), 0xFFFFFFFF.toInt())
         }
         card.addView(TextView(this).apply {
             text = getString(R.string.contact_title)
             textSize = 24f
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(0xFF315F3B.toInt())
+            setTextColor(0xFF0D4238.toInt())
         }, matchWidth())
         card.addView(TextView(this).apply {
             text = getString(R.string.contact_scan_hint)
@@ -1410,7 +909,7 @@ class MainActivity : Activity() {
         buttons.addView(Button(this).apply {
             text = getString(R.string.copy_contact)
             setTextColor(0xFFFFFFFF.toInt())
-            background = rounded(0xFF5FAF6C.toInt(), dp(18).toFloat(), 0x00000000)
+            background = rounded(0xFF0D87A1.toInt(), dp(18).toFloat(), 0x00000000)
             setOnClickListener {
                 val clipboard = getSystemService(ClipboardManager::class.java)
                 clipboard.setPrimaryClip(ClipData.newPlainText("wechat", getString(R.string.contact_value)))
@@ -1419,8 +918,8 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(50), 1f))
         buttons.addView(Button(this).apply {
             text = getString(R.string.close)
-            setTextColor(0xFF4C6A3E.toInt())
-            background = rounded(0xFFFFF1C8.toInt(), dp(18).toFloat(), 0xFFE2C579.toInt())
+            setTextColor(0xFF0D4238.toInt())
+            background = rounded(0xFFF0F9F5.toInt(), dp(18).toFloat(), 0xFFDCE5DF.toInt())
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
             marginStart = dp(10)
@@ -1438,7 +937,7 @@ class MainActivity : Activity() {
     }
 
     private fun setProgressStep(value: Int, label: String) {
-        loginProgress.visibility = View.VISIBLE
+        loginProgress.visibility = if (value >= 100) View.GONE else View.VISIBLE
         progressLabel.visibility = View.VISIBLE
         loginProgress.progress = value
         progressLabel.text = label
@@ -1449,32 +948,6 @@ class MainActivity : Activity() {
         loginProgress.visibility = View.GONE
         progressLabel.visibility = View.GONE
     }
-
-    private fun TextView.setFieldStyle() {
-        textSize = 16f
-        setTextColor(0xFF3F5634.toInt())
-        setHintTextColor(0xFF9CA985.toInt())
-        background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFDDE8C3.toInt())
-        setPadding(dp(14), 0, dp(14), 0)
-    }
-
-    private fun label(textValue: String): TextView = TextView(this).apply {
-        text = textValue
-        textSize = 14f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(0xFF5D7046.toInt())
-        setPadding(dp(2), 0, 0, dp(8))
-    }
-
-    private fun fieldLayout(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply {
-            topMargin = dp(10)
-        }
-
-    private fun marginTop(top: Int): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(top)
-        }
 
     private fun matchWidth(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,

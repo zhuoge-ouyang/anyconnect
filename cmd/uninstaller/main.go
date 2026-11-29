@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/user/anyconnect-split/internal/installation"
+	"github.com/user/anyconnect-split/internal/logging"
 	"golang.org/x/sys/windows"
 )
 
@@ -167,6 +168,13 @@ func uninstall(root string, files []string, preserve bool, h hooks) error {
 
 func removalPaths(root string, files []string, preserve bool) ([]string, error) {
 	all := append(append([]string{}, files...), runtimeFiles...)
+	if !preserve {
+		logs, err := managedLogFiles(root)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, logs...)
+	}
 	seen := map[string]bool{}
 	var paths []string
 	for _, rel := range all {
@@ -178,7 +186,7 @@ func removalPaths(root string, files []string, preserve bool) ([]string, error) 
 			continue
 		}
 		lower := strings.ToLower(filepath.ToSlash(rel))
-		if preserve && (strings.HasPrefix(lower, "configs/") || strings.HasPrefix(lower, "data/") || strings.HasPrefix(lower, "logs/") || lower == "split-tunnel.log") {
+		if preserve && (strings.HasPrefix(lower, "configs/") || strings.HasPrefix(lower, "data/") || strings.HasPrefix(lower, "logs/") || logging.IsManagedFile(lower)) {
 			continue
 		}
 		path := filepath.Join(root, rel)
@@ -196,6 +204,28 @@ func removalPaths(root string, files []string, preserve bool) ([]string, error) 
 		}
 	}
 	return paths, nil
+}
+
+func managedLogFiles(root string) ([]string, error) {
+	files := []string{"split-tunnel.log", "split-tunnel.log.1", "split-tunnel.log.2", "split-tunnel.log.3"}
+	dir := filepath.Join(root, "logs")
+	if err := noReparse(dir); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return files, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("无法读取日志目录：%w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "split-tunnel-") && logging.IsManagedFile(name) {
+			files = append(files, filepath.Join("logs", name))
+		}
+	}
+	return files, nil
 }
 
 func validateRoot(root string) error {

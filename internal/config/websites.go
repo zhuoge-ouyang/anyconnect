@@ -1,0 +1,40 @@
+package config
+
+import "strings"
+
+// WebsiteGroup is a reviewed set of domain suffixes, not a live crawl result.
+type WebsiteGroup struct {
+	Name    string          `json:"name"`
+	Domains []WebsiteDomain `json:"domains"`
+}
+
+type WebsiteDomain struct {
+	Domain  string `json:"domain"`
+	Purpose string `json:"purpose"`
+}
+
+// Existing built-in service domains are grouped for explicit user selection.
+// Pinterest's resource host is also documented at:
+// https://developers.pinterest.com/docs/track-conversions/pinterest-tag/
+func WebsiteGroups() []WebsiteGroup {
+	return []WebsiteGroup{
+		{"Pinterest", []WebsiteDomain{{"pinterest.com", "网站与接口"}, {"pinimg.com", "图片、脚本与静态资源"}}},
+		{"YouTube", []WebsiteDomain{{"youtube.com", "网站与接口"}, {"ytimg.com", "封面与静态资源"}, {"googlevideo.com", "视频资源"}, {"ggpht.com", "头像与图片"}}},
+		{"GitHub", []WebsiteDomain{{"github.com", "网站与接口"}, {"githubassets.com", "页面静态资源"}, {"githubusercontent.com", "原始文件与下载资源"}}},
+		{"ChatGPT / OpenAI", []WebsiteDomain{{"chatgpt.com", "ChatGPT 网站"}, {"openai.com", "OpenAI 网站、登录与接口"}, {"oaistatic.com", "页面静态资源"}, {"oaiusercontent.com", "文件与图片资源"}, {"chat.com", "网站入口"}}},
+		{"Claude / Anthropic", []WebsiteDomain{{"claude.ai", "Claude 网站"}, {"anthropic.com", "网站与接口"}}},
+		{"GitLab", []WebsiteDomain{{"gitlab.com", "网站与接口"}, {"gitlab-static.net", "页面静态资源"}}},
+	}
+}
+
+func FindWebsiteGroup(raw string) (WebsiteGroup, bool) {
+	host := NormalizeDomain(raw)
+	for _, group := range WebsiteGroups() {
+		for _, item := range group.Domains {
+			if host == item.Domain || strings.HasSuffix(host, "."+item.Domain) {
+				return group, true
+			}
+		}
+	}
+	return WebsiteGroup{}, false
+}

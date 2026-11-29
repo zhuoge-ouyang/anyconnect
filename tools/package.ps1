@@ -2,7 +2,7 @@ param(
     [string]$CiscoInstallerPath = "",
     [string]$OutputDir = "",
     [string]$BuildDir = "",
-    [string]$Version = "1.0.5.0",
+    [string]$Version = "1.0.7.0",
     [string]$Publisher = "",
     [ValidateSet('Unsigned', 'Authenticode')][string]$SigningMode = 'Unsigned',
     [string]$CertificateThumbprint = "",
@@ -49,7 +49,6 @@ function Clear-Payload {
 
 function Copy-RequiredPayload {
     New-Item -ItemType Directory -Path (Join-Path $payloadDir "configs") -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $payloadDir "data") -Force | Out-Null
 
     Copy-Item -LiteralPath $appExe -Destination (Join-Path $payloadDir "anyconnect-split.exe") -Force
     Copy-Item -LiteralPath (Join-Path $BuildDir 'anyconnect-ui.exe') -Destination (Join-Path $payloadDir 'anyconnect-ui.exe') -Force
@@ -58,8 +57,6 @@ function Copy-RequiredPayload {
     Copy-Item -LiteralPath $appIcon -Destination (Join-Path $payloadDir "app-shortcut.ico") -Force
     Copy-UiAssets
     Copy-Item -LiteralPath (Join-Path $root "configs\config.dist.yaml") -Destination (Join-Path $payloadDir "configs\config.yaml") -Force
-
-    Copy-IpDatabaseSeed
 
     # --- Bundle OpenConnect (含所有 DLL 和 wintun.dll) ---
     $openconnectSrc = "C:\Program Files\OpenConnect"
@@ -178,7 +175,6 @@ function Assert-SelfContainedPayload {
     Assert-FileExists -Path (Join-Path $payloadDir "anyconnect-split.exe") -Message "Payload is missing the main application."
     Assert-FileExists -Path (Join-Path $payloadDir 'anyconnect-ui.exe') -Message 'Payload is missing the native UI host.'
     Assert-FileExists -Path (Join-Path $payloadDir "configs\config.yaml") -Message "Payload is missing config.yaml."
-    Assert-FileExists -Path (Join-Path $payloadDir "data\china_ip_list.txt") -Message "Payload is missing the China IP database."
     Assert-FileExists -Path (Join-Path $payloadDir "ui-assets\desktop-login-bg.png") -Message "Payload is missing the desktop login background."
     Assert-FileExists -Path (Join-Path $payloadDir "ui-assets\desktop-dashboard-bg.png") -Message "Payload is missing the desktop dashboard background."
     Assert-FileExists -Path (Join-Path $payloadDir "ui-assets\desktop-dashboard-sidebar.png") -Message "Payload is missing the desktop sidebar background."
@@ -186,57 +182,19 @@ function Assert-SelfContainedPayload {
     Assert-FileExists -Path (Join-Path $payloadDir "ui-assets\wechat-contact-qr.png") -Message "Payload is missing the contact QR code."
 
     if ($AllowMissingBundledTools) {
+        $optionalSingBox = Join-Path $payloadDir 'tools\sing-box.exe'
+        if (Test-Path -LiteralPath $optionalSingBox -PathType Leaf) {
+            Invoke-IsolatedToolVersion $optionalSingBox 'version' 'sing-box version' | Out-Host
+            Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $optionalSingBox
+        }
         return
     }
 
     Assert-FileExists -Path (Join-Path $payloadDir "openconnect\openconnect.exe") -Message "Self-contained payload is missing openconnect.exe."
     Assert-FileExists -Path (Join-Path $payloadDir "openconnect\wintun.dll") -Message "Self-contained payload is missing wintun.dll."
     Assert-FileExists -Path (Join-Path $payloadDir "tools\sing-box.exe") -Message "Self-contained payload is missing sing-box.exe."
-}
-
-function Test-IpListFile {
-    param([Parameter(Mandatory=$true)][string]$Path)
-
-    if (!(Test-Path $Path)) {
-        return $false
-    }
-    foreach ($line in Get-Content -LiteralPath $Path) {
-        $trimmed = $line.Trim()
-        if ($trimmed -eq "" -or $trimmed.StartsWith("#")) {
-            continue
-        }
-        if ($trimmed -match "^[0-9A-Fa-f:.]+/\d{1,3}$") {
-            return $true
-        }
-    }
-    return $false
-}
-
-function Copy-IpDatabaseSeed {
-    $payloadList = Join-Path $payloadDir "data\china_ip_list.txt"
-    $candidateLists = @(
-        (Join-Path $root "data\china_ip_list.txt"),
-        (Join-Path $runtimeBinDir "data\china_ip_list.txt"),
-        (Join-Path $BuildDir "data\china_ip_list.txt")
-    )
-
-    foreach ($candidate in $candidateLists) {
-        if (Test-IpListFile -Path $candidate) {
-            Copy-Item -LiteralPath $candidate -Destination $payloadList -Force
-            Write-Host "Bundled IP database: $candidate"
-            return
-        }
-    }
-
-    Write-Host "No valid local IP database found. Downloading APNIC seed..."
-    $seedDir = Join-Path $BuildDir "data"
-    Invoke-ReleaseCommand go @('run', './tools/ipdb_seed', '-out', $seedDir)
-    $seedList = Join-Path $seedDir "china_ip_list.txt"
-    if (!(Test-IpListFile -Path $seedList)) {
-        throw "Failed to prepare a valid IP database seed."
-    }
-    Copy-Item -LiteralPath $seedList -Destination $payloadList -Force
-    Write-Host "Bundled IP database: $seedList"
+    Assert-BundledToolsRunnable -PayloadDir $payloadDir
+    Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath (Join-Path $payloadDir 'tools\sing-box.exe')
 }
 
 Push-Location $root
@@ -255,7 +213,8 @@ try {
         Invoke-ReleaseCommand go-winres @('make', '--in', $resourcePath, '--out', (Join-Path $targetDir 'rsrc'))
     }
 
-    Invoke-ReleaseCommand go @('build', '-trimpath', '-ldflags', '-s -w', '-o', $appExe, './cmd/')
+    Invoke-ReleaseCommand go @('build', '-trimpath', '-ldflags', "-s -w -X main.guardianVersion=$Version", '-o', $appExe, './cmd/')
+    Assert-EmbeddedVersion -Path $appExe -Version $Version
     Invoke-ReleaseSigning -Path $appExe -Settings $signing
     & (Join-Path $PSScriptRoot 'build-ui-host.ps1') -OutputPath (Join-Path $BuildDir 'anyconnect-ui.exe') -Version $Version -Publisher $Publisher
     Invoke-ReleaseSigning -Path (Join-Path $BuildDir 'anyconnect-ui.exe') -Settings $signing
@@ -292,6 +251,7 @@ try {
     # Base64 carries publisher names with spaces/quotes safely through the Go linker.
     $publisherBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Publisher))
     Invoke-ReleaseCommand go @('build', '-trimpath', '-ldflags', "-s -w -H=windowsgui -X main.releaseVersion=$Version -X main.releasePublisherBase64=$publisherBase64", '-o', $setupCandidate, './cmd/installer')
+    Assert-EmbeddedVersion -Path $setupCandidate -Version $Version
     Invoke-ReleaseSigning -Path $setupCandidate -Settings $signing
     Copy-Item -LiteralPath $setupCandidate -Destination $setupExe -Force
     $publishedManifest = Join-Path $OutputDir 'payload-manifest.json'

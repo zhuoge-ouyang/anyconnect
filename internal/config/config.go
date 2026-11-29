@@ -1,23 +1,25 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	DefaultPreferredSite       = "03.国内专线-深圳节点"
-	DefaultGlobalPreferredSite = "23.澳大利亚"
-	TrafficBackendAuto         = "auto"
-	TrafficBackendOpenTun      = "openconnect_tun"
-	TrafficBackendCiscoStatic  = "cisco_static"
-	DefaultRouteEntryLimit     = 2000
+	DefaultPreferredSite      = "03.国内专线-深圳节点"
+	TrafficBackendAuto        = "auto"
+	TrafficBackendOpenTun     = "openconnect_tun"
+	TrafficBackendCiscoStatic = "cisco_static"
+	DefaultRouteEntryLimit    = 2000
 
 	// SplitModeDomesticDirect: 默认全部直连，仅国外白名单走 VPN。
 	SplitModeDomesticDirect = "domestic_direct"
@@ -26,8 +28,9 @@ const (
 )
 
 type VPNSite struct {
-	Name   string `yaml:"name"`   // 站点名称，如 "深圳"、"香港"、"美国"、"日本"
-	Server string `yaml:"server"` // 服务器地址
+	Name     string `yaml:"name"`   // 站点名称，如 "深圳"、"香港"、"美国"、"日本"
+	Server   string `yaml:"server"` // 服务器地址
+	ISPProxy bool   `yaml:"isp_proxy,omitempty"`
 }
 
 type DomainGroup struct {
@@ -37,56 +40,53 @@ type DomainGroup struct {
 }
 
 type Config struct {
-	OriginalGateway        string    `yaml:"original_gateway"`
-	OriginalInterfaceIndex int       `yaml:"original_interface_index"`
-	OriginalIPv6Gateway    string    `yaml:"original_ipv6_gateway"`
-	OriginalIPv6Interface  int       `yaml:"original_ipv6_interface_index"`
-	SplitTunnelEnabled     bool      `yaml:"split_tunnel_enabled"`
-	IPv6SplitEnabled       bool      `yaml:"ipv6_split_enabled"`
-	AutoStart              bool      `yaml:"auto_start"`
-	AutoConnect            bool      `yaml:"auto_connect"`
-	PreferredSite          string    `yaml:"preferred_site"`
-	SavedUsername          string    `yaml:"saved_username"`
-	CodexAutoSelect        bool      `yaml:"codex_auto_select"`
-	CodexModeActive        bool      `yaml:"codex_mode_active"`
-	CodexPreferredSite     string    `yaml:"codex_preferred_site"`
-	CodexProbeAttempts     int       `yaml:"codex_probe_attempts"`
-	CodexCandidateSites    []string  `yaml:"codex_candidate_sites"`
-	DomesticDomains        []string  `yaml:"domestic_domain_exceptions"`
-	DomesticCIDRs          []string  `yaml:"domestic_ip_exceptions"`
-	ForeignDomains         []string  `yaml:"foreign_domain_exceptions"`
-	ForeignCIDRs           []string  `yaml:"foreign_ip_exceptions"`
-	SplitMode              string    `yaml:"split_mode"`
-	RouteEntryLimit        int       `yaml:"route_entry_limit"`
-	UpdateIntervalDays     int       `yaml:"update_interval_days"`
-	LastUpdate             time.Time `yaml:"last_update"`
-	LogLevel               string    `yaml:"log_level"`
-	VPNSites               []VPNSite `yaml:"vpn_sites"` // 多个 VPN 站点配置
-	VPNCLIPath             string    `yaml:"vpncli_path"`
-	TrafficBackend         string    `yaml:"traffic_backend"`
-	OpenConnectPath        string    `yaml:"openconnect_path"`
-	SingBoxPath            string    `yaml:"sing_box_path"`
+	OriginalGateway        string   `yaml:"original_gateway"`
+	OriginalInterfaceIndex int      `yaml:"original_interface_index"`
+	OriginalIPv6Gateway    string   `yaml:"original_ipv6_gateway"`
+	OriginalIPv6Interface  int      `yaml:"original_ipv6_interface_index"`
+	SplitTunnelEnabled     bool     `yaml:"split_tunnel_enabled"`
+	IPv6SplitEnabled       bool     `yaml:"ipv6_split_enabled"`
+	AutoStart              bool     `yaml:"auto_start"`
+	AutoConnect            bool     `yaml:"auto_connect"`
+	PreferredSite          string   `yaml:"preferred_site"`
+	SavedUsername          string   `yaml:"saved_username"`
+	DomesticDomains        []string `yaml:"domestic_domain_exceptions"`
+	// RemovedDefaultDomesticDomains 记录用户主动删掉的内置国内域名。每次加载
+	// 都会把内置名单并回去，没有这份记录的话默认项永远删不掉（U10）。
+	RemovedDefaultDomesticDomains []string  `yaml:"removed_default_domestic_domains,omitempty"`
+	DomesticCIDRs                 []string  `yaml:"domestic_ip_exceptions"`
+	ForeignDomains                []string  `yaml:"foreign_domain_exceptions"`
+	ForeignCIDRs                  []string  `yaml:"foreign_ip_exceptions"`
+	SplitMode                     string    `yaml:"split_mode"`
+	RouteEntryLimit               int       `yaml:"route_entry_limit"`
+	LogLevel                      string    `yaml:"log_level"`
+	VPNSites                      []VPNSite `yaml:"vpn_sites"` // 多个 VPN 站点配置
+	VPNCLIPath                    string    `yaml:"vpncli_path"`
+	TrafficBackend                string    `yaml:"traffic_backend"`
+	OpenConnectPath               string    `yaml:"openconnect_path"`
+	SingBoxPath                   string    `yaml:"sing_box_path"`
+	// LocalDNSServer 是“国内直连 / 国内域名”使用的本地 DNS。留空表示自动使用
+	// 本机网卡上 DHCP 下发的第一个 IPv4 DNS，探测不到才回退到 114.114.114.114。
+	LocalDNSServer string `yaml:"local_dns_server,omitempty"`
+
+	ISPProxy ISPProxyConfig `yaml:"isp_proxy"`
 }
 
 func DefaultConfig() *Config {
 	return &Config{
-		SplitTunnelEnabled:  true,
-		IPv6SplitEnabled:    false,
-		AutoStart:           false,
-		AutoConnect:         false,
-		PreferredSite:       DefaultPreferredSite,
-		CodexAutoSelect:     true,
-		CodexPreferredSite:  DefaultGlobalPreferredSite,
-		CodexProbeAttempts:  2,
-		CodexCandidateSites: defaultCodexCandidateSites(),
-		DomesticDomains:     defaultDomesticDomains(),
-		UpdateIntervalDays:  7,
-		LogLevel:            "warn",
-		VPNSites:            defaultVPNSites(),
-		TrafficBackend:      TrafficBackendAuto,
-		SplitMode:           SplitModeDomesticDirect,
-		ForeignDomains:      defaultForeignDomains(),
-		RouteEntryLimit:     DefaultRouteEntryLimit,
+		SplitTunnelEnabled: true,
+		IPv6SplitEnabled:   false,
+		AutoStart:          false,
+		AutoConnect:        false,
+		PreferredSite:      DefaultPreferredSite,
+		DomesticDomains:    defaultDomesticDomains(),
+		LogLevel:           "warn",
+		VPNSites:           defaultVPNSites(),
+		TrafficBackend:     TrafficBackendAuto,
+		SplitMode:          SplitModeDomesticDirect,
+		ForeignDomains:     defaultForeignDomains(),
+		RouteEntryLimit:    DefaultRouteEntryLimit,
+		ISPProxy:           defaultISPProxyConfig(),
 	}
 }
 
@@ -103,22 +103,7 @@ func DefaultDomesticDomainGroups() []DomainGroup {
 }
 
 func defaultDomesticDomains() []string {
-	seen := map[string]struct{}{}
-	domains := []string{}
-	for _, group := range builtInDomesticDomainGroups {
-		for _, raw := range group.Domains {
-			domain := NormalizeDomain(raw)
-			if domain == "" {
-				continue
-			}
-			if _, ok := seen[domain]; ok {
-				continue
-			}
-			seen[domain] = struct{}{}
-			domains = append(domains, domain)
-		}
-	}
-	return domains
+	return flattenDomainGroups(builtInDomesticDomainGroups)
 }
 
 var builtInDomesticDomainGroups = []DomainGroup{
@@ -314,71 +299,126 @@ var builtInDomesticDomainGroups = []DomainGroup{
 	},
 }
 
+// builtInForeignDomainGroups 是国内直连模式下默认走 VPN 的国外白名单，按用途分组。
+// 它是这份名单唯一的数据源：configs/config.dist.yaml 里的那段由
+// RenderDistListsTemplate 生成，改名单只改这里。
+var builtInForeignDomainGroups = []DomainGroup{
+	{
+		Key:  "video",
+		Name: "视频",
+		Domains: []string{
+			"pornhub.com",
+			"youtube.com",
+			"ytimg.com",
+		},
+	},
+	{
+		Key:  "google",
+		Name: "Google",
+		Domains: []string{
+			"google.com",
+			"googleapis.com",
+			"googlevideo.com",
+			"gstatic.com",
+			"ggpht.com",
+		},
+	},
+	{
+		Key:  "gemini",
+		Name: "Gemini",
+		Domains: []string{
+			"gemini.google.com",
+			"aistudio.google.com",
+			"generativelanguage.googleapis.com",
+		},
+	},
+	{
+		Key:  "openai",
+		Name: "OpenAI / Codex / ChatGPT",
+		Domains: []string{
+			"openai.com",
+			"chatgpt.com",
+			"api.openai.com",
+			"auth.openai.com",
+			"platform.openai.com",
+			"cdn.openai.com",
+			"files.oaiusercontent.com",
+			"chat.com",
+			"oaistatic.com",
+			"oaiusercontent.com",
+		},
+	},
+	{
+		Key:  "claude",
+		Name: "Claude / Anthropic",
+		Domains: []string{
+			"anthropic.com",
+			"claude.ai",
+			"api.anthropic.com",
+		},
+	},
+	{
+		Key:  "github",
+		Name: "GitHub / Copilot",
+		Domains: []string{
+			"github.com",
+			"githubusercontent.com",
+			"githubassets.com",
+			"githubcopilot.com",
+			"copilot.microsoft.com",
+		},
+	},
+	{
+		Key:  "gitlab",
+		Name: "GitLab",
+		Domains: []string{
+			"gitlab.com",
+			"gitlab-static.net",
+		},
+	},
+	{
+		Key:  "huggingface",
+		Name: "Hugging Face 模型下载及存储/CDN 重定向",
+		Domains: []string{
+			"huggingface.co",
+			"hf.co",
+		},
+	},
+}
+
 func defaultForeignDomains() []string {
-	return []string{
-		// 视频
-		"pornhub.com",
-		"youtube.com",
-		"ytimg.com",
-		// Google
-		"google.com",
-		"googleapis.com",
-		"googlevideo.com",
-		"gstatic.com",
-		"ggpht.com",
-		// Gemini
-		"gemini.google.com",
-		"aistudio.google.com",
-		"generativelanguage.googleapis.com",
-		// OpenAI / Codex / ChatGPT
-		"openai.com",
-		"chatgpt.com",
-		"api.openai.com",
-		"auth.openai.com",
-		"platform.openai.com",
-		"cdn.openai.com",
-		"files.oaiusercontent.com",
-		"chat.com",
-		"oaistatic.com",
-		"oaiusercontent.com",
-		// Claude / Anthropic
-		"anthropic.com",
-		"claude.ai",
-		"api.anthropic.com",
-		// GitHub / Copilot
-		"github.com",
-		"githubusercontent.com",
-		"githubassets.com",
-		"githubcopilot.com",
-		"copilot.microsoft.com",
-		// GitLab
-		"gitlab.com",
-		"gitlab-static.net",
-		// Hugging Face model downloads and storage/CDN redirects
-		"huggingface.co",
-		"hf.co",
-	}
+	return flattenDomainGroups(builtInForeignDomainGroups)
 }
 
-func defaultCodexCandidateSites() []string {
-	return []string{
-		"23.澳大利亚",
-		"22.日本",
-		"21.韩国",
-		"20.泰国",
-		"25.英国",
-		"24.美国",
+// flattenDomainGroups 把分组名单摊平成去重后的域名列表。
+func flattenDomainGroups(groups []DomainGroup) []string {
+	seen := map[string]struct{}{}
+	domains := []string{}
+	for _, group := range groups {
+		for _, raw := range group.Domains {
+			domain := NormalizeDomain(raw)
+			if domain == "" {
+				continue
+			}
+			if _, ok := seen[domain]; ok {
+				continue
+			}
+			seen[domain] = struct{}{}
+			domains = append(domains, domain)
+		}
 	}
+	return domains
 }
 
+// defaultVPNSites 是内置站点名单，每个服务器入口只保留一个名字。旧版本里
+// 02 杭州 / 06 徐州 与 01 上海、05 贵州与 03 深圳、26 加拿大与 24 美国是同一个
+// 服务器地址（同一条线路），已删掉；老配置里的这些重复项由 dedupeVPNSites 在
+// 加载时清理。站点编号保持不变，因为 preferred_site 等配置按名字引用站点。
 func defaultVPNSites() []VPNSite {
 	return []VPNSite{
 		{Name: "01.国内专线-上海节点", Server: "https://api008621.ciscovnp.com:10000"},
-		{Name: "02.国内专线-杭州节点", Server: "https://api008621.ciscovnp.com:10000"},
 		{Name: "03.国内专线-深圳节点", Server: "https://api008620.ciscovnp.com:10000"},
 		{Name: "04.国内专线-北京节点", Server: "https://api008610.ciscovnp.com:10000"},
-		{Name: "05.国内专线-贵州节点", Server: "https://api008620.ciscovnp.com:10000"},
-		{Name: "06.国内专线-徐州节点", Server: "https://api008621.ciscovnp.com:10000"},
 		{Name: "10.香港地区", Server: "https://api0852.ciscovnp.com:10000"},
 		{Name: "11.台湾地区", Server: "https://api0886.ciscovnp.com:10000"},
 		{Name: "19.印度尼西亚", Server: "https://api0062.ciscovnp.com:10000"},
@@ -388,10 +428,69 @@ func defaultVPNSites() []VPNSite {
 		{Name: "23.澳大利亚", Server: "https://api0061.ciscovnp.com:10000"},
 		{Name: "24.美国", Server: "https://api0001.ciscovnp.com:10000"},
 		{Name: "25.英国", Server: "https://api0044.ciscovnp.com:10000"},
-		{Name: "26.加拿大", Server: "https://api0001.ciscovnp.com:10000"},
 		{Name: "27.土耳其", Server: "https://api0090.ciscovnp.com:10000"},
 		{Name: "28.南非", Server: "https://api0027.ciscovnp.com:10000"},
 	}
+}
+
+// SameVPNEndpoint 判断两个站点是不是同一个服务器入口。连接时只把 server 交给
+// OpenConnect / vpncli，站点名只在本机显示，所以地址相同的站点就是同一条线路。
+// 比较方式和管理台“同一服务器入口”提示一致：忽略首尾空白和大小写；带不同路径
+// （认证组）的地址算不同入口。ISP 代理站点即使地址相同也经由代理连接，不算重复。
+// 地址为空的站点无从判断，不算重复。
+func SameVPNEndpoint(a, b VPNSite) bool {
+	serverA, serverB := strings.TrimSpace(a.Server), strings.TrimSpace(b.Server)
+	return serverA != "" && a.ISPProxy == b.ISPProxy && strings.EqualFold(serverA, serverB)
+}
+
+// dedupeVPNSites 去掉指向同一服务器入口的重复站点，只保留最先出现的那条，免得
+// 同一条线路换个名字出现好几次迷惑用户。首选站点原来指向被删的站点时，改成指向
+// 保留下来的那条（地址相同，实际连接的线路不变）。返回是否改动过，供加载时回写。
+func (c *Config) dedupeVPNSites() bool {
+	kept := make([]VPNSite, 0, len(c.VPNSites))
+	replacement := map[string]string{}
+	for _, site := range c.VPNSites {
+		duplicateOf := -1
+		for i, existing := range kept {
+			if SameVPNEndpoint(existing, site) {
+				duplicateOf = i
+				break
+			}
+		}
+		if duplicateOf < 0 {
+			kept = append(kept, site)
+			continue
+		}
+		if _, seen := replacement[site.Name]; !seen {
+			replacement[site.Name] = kept[duplicateOf].Name
+		}
+	}
+	if len(kept) == len(c.VPNSites) {
+		return false
+	}
+	// 按 cmd/main.go preferredSite 的同一规则（先全名、再包含）找出首选站点实际
+	// 指向哪一条，再看那一条是否被删。
+	preferred := strings.TrimSpace(c.PreferredSite)
+	resolved := ""
+	for _, site := range c.VPNSites {
+		if site.Name == preferred {
+			resolved = site.Name
+			break
+		}
+	}
+	if resolved == "" && preferred != "" {
+		for _, site := range c.VPNSites {
+			if strings.Contains(site.Name, preferred) {
+				resolved = site.Name
+				break
+			}
+		}
+	}
+	if target, removed := replacement[resolved]; removed && resolved != target {
+		c.PreferredSite = target
+	}
+	c.VPNSites = kept
+	return true
 }
 
 func configPath() string {
@@ -401,19 +500,67 @@ func configPath() string {
 
 // DetectVPNCLIPath 自动检测 vpncli.exe 路径
 func DetectVPNCLIPath() string {
-	paths := []string{
-		`C:\Program Files (x86)\Cisco\Cisco AnyConnect Secure Mobility Client\vpncli.exe`,
-		`C:\Program Files\Cisco\Cisco AnyConnect Secure Mobility Client\vpncli.exe`,
+	path, _ := resolveVPNCLIPath("", vpnCLIPathCandidates())
+	return path
+}
+
+// ResolveVPNCLIPath preserves a usable configured executable and redetects an
+// installed Cisco client when an upgrade has removed its previous location.
+func ResolveVPNCLIPath(configured string) (string, error) {
+	return resolveVPNCLIPath(configured, vpnCLIPathCandidates())
+}
+
+func vpnCLIPathCandidates() []string {
+	return []string{
 		`C:\Program Files (x86)\Cisco\Cisco Secure Client\vpncli.exe`,
 		`C:\Program Files\Cisco\Cisco Secure Client\vpncli.exe`,
+		`C:\Program Files (x86)\Cisco\Cisco AnyConnect Secure Mobility Client\vpncli.exe`,
+		`C:\Program Files\Cisco\Cisco AnyConnect Secure Mobility Client\vpncli.exe`,
 	}
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			return p
+}
+
+func resolveVPNCLIPath(configured string, candidates []string) (string, error) {
+	configured = strings.TrimSpace(configured)
+	var rejected error
+	if isVPNCLIFile(configured) {
+		// vpncli 会被以管理员身份启动，配置里的路径必须在受信任目录内。
+		if _, err := TrustedExecutablePath(configured); err == nil {
+			return configured, nil
+		} else {
+			rejected = err
 		}
 	}
-	return ""
+	for _, candidate := range candidates {
+		if isVPNCLIFile(candidate) {
+			if _, err := TrustedExecutablePath(candidate); err == nil {
+				return candidate, nil
+			}
+		}
+	}
+	if rejected != nil {
+		return "", fmt.Errorf("配置的 Cisco VPN 客户端路径不受信任：%s（%v）；未找到已安装的 vpncli.exe", configured, rejected)
+	}
+	if configured != "" {
+		return "", fmt.Errorf("配置的 Cisco VPN 客户端路径不可用：%s；未找到已安装的 vpncli.exe", configured)
+	}
+	return "", fmt.Errorf("未找到已安装的 Cisco VPN 客户端 vpncli.exe，请安装客户端或设置 vpncli_path")
 }
+
+func isVPNCLIFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// ErrConfigCorrupt 表示配置文件存在但无法解析。调用方在用默认配置继续运行
+// 之前必须先 BackupCorruptConfig，否则随后的任何 Save 都会把用户的节点和
+// 白名单覆盖掉。
+var ErrConfigCorrupt = errors.New("config file is corrupt")
+
+// Path 返回当前使用的配置文件路径。
+func Path() string { return configPath() }
 
 func Load() (*Config, error) {
 	path := configPath()
@@ -426,9 +573,26 @@ func Load() (*Config, error) {
 		}
 		return nil, err
 	}
+	cfg, needsSave, err := parseConfig(path, data)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err := ResolveVPNCLIPath(cfg.VPNCLIPath); err == nil {
+		cfg.VPNCLIPath = resolved
+	}
+	if needsSave {
+		_ = cfg.Save()
+	}
+	return cfg, nil
+}
+
+// parseConfig 解析并规范化配置内容。无法解析时返回包装了 ErrConfigCorrupt
+// 的错误；needsSave 表示加载时做了需要回写的修正（文件里关闭了分流、
+// 迁移了旧版 Codex 线路，或者合并了同一服务器入口的重复站点）。
+func parseConfig(path string, data []byte) (*Config, bool, error) {
 	cfg := DefaultConfig()
 	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, err
+		return nil, false, fmt.Errorf("%w: %s: %v", ErrConfigCorrupt, path, err)
 	}
 	splitWasDisabled := !cfg.SplitTunnelEnabled
 	// Detect whether split_mode was explicitly set in the config file.
@@ -436,35 +600,63 @@ func Load() (*Config, error) {
 	var raw map[string]any
 	_ = yaml.Unmarshal(data, &raw)
 	_, hasSplitMode := raw["split_mode"]
-	cfg.normalizeWith(hasSplitMode)
-	if cfg.VPNCLIPath == "" {
-		cfg.VPNCLIPath = DetectVPNCLIPath()
+	// 文件里写了 foreign_domain_exceptions（哪怕是空列表）就说明名单已经初始化
+	// 过：用户清空后重启不能再被默认值填回去（U10）。
+	_, hasForeignDomains := raw["foreign_domain_exceptions"]
+	cfg.normalizeWith(hasSplitMode, hasForeignDomains)
+	migratedCodexSite := migrateLegacyCodexSite(cfg, raw)
+	// 放在 Codex 线路迁移之后：旧的 codex_preferred_site 可能正好是被合并掉的
+	// 重复站点，先迁到 preferred_site，再随去重一起改到保留的那条。
+	dedupedSites := cfg.dedupeVPNSites()
+	return cfg, splitWasDisabled || migratedCodexSite || dedupedSites, nil
+}
+
+// migrateLegacyCodexSite 处理已删除的 Codex 智能选线。旧版本在“Codex 模式”下
+// 实际连接的是 codex_preferred_site，而不是 preferred_site；升级后自动连接只看
+// preferred_site，所以把仍在使用的那条线路迁过来，避免升级后悄悄换了线路。
+// 保存后旧字段会被丢弃，迁移只发生一次；保存失败时下次加载会再迁移一次，结果相同。
+func migrateLegacyCodexSite(cfg *Config, raw map[string]any) bool {
+	active, _ := raw["codex_mode_active"].(bool)
+	site, _ := raw["codex_preferred_site"].(string)
+	site = strings.TrimSpace(site)
+	if !active || site == "" || site == cfg.PreferredSite {
+		return false
 	}
-	if splitWasDisabled {
-		_ = cfg.Save()
+	for _, candidate := range cfg.VPNSites {
+		if candidate.Name == site {
+			cfg.PreferredSite = site
+			return true
+		}
 	}
-	return cfg, nil
+	return false
 }
 
 func (c *Config) normalize() {
-	c.normalizeWith(true)
+	c.normalizeWith(true, false)
 }
 
-func (c *Config) normalizeWith(hasSplitMode bool) {
+func (c *Config) normalizeWith(hasSplitMode, foreignDomainsInitialized bool) {
+	c.ISPProxy.normalize()
 	// Split tunneling is a product invariant. Users choose the default route
 	// mode, but cannot turn split routing into a system-wide VPN tunnel.
 	c.SplitTunnelEnabled = true
 	if len(c.VPNSites) == 0 {
 		c.VPNSites = defaultVPNSites()
 	}
-	if c.UpdateIntervalDays <= 0 {
-		c.UpdateIntervalDays = 7
-	}
 	if c.RouteEntryLimit <= 0 {
 		c.RouteEntryLimit = DefaultRouteEntryLimit
 	}
 	if c.LogLevel == "" {
 		c.LogLevel = "warn"
+	}
+	// 留空表示“自动用本机 DHCP 下发的 DNS”。非空时必须是合法的 IPv4 地址：
+	// 写错一个字符就等于把国内域名的解析指向不存在的服务器。
+	if c.LocalDNSServer != "" {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(c.LocalDNSServer)); err != nil || !addr.Is4() {
+			c.LocalDNSServer = ""
+		} else {
+			c.LocalDNSServer = addr.String()
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.TrafficBackend)) {
 	case "", TrafficBackendAuto:
@@ -492,22 +684,18 @@ func (c *Config) normalizeWith(hasSplitMode bool) {
 	} else {
 		c.SplitMode = SplitModeForeignDirect
 	}
-	if c.SplitMode == SplitModeDomesticDirect && len(c.ForeignDomains) == 0 {
+	if c.SplitMode == SplitModeDomesticDirect && len(c.ForeignDomains) == 0 && !foreignDomainsInitialized {
 		c.ForeignDomains = defaultForeignDomains()
 	}
-	if c.CodexPreferredSite == "" {
-		c.CodexPreferredSite = DefaultGlobalPreferredSite
-	}
-	if c.CodexProbeAttempts <= 0 {
-		c.CodexProbeAttempts = 2
-	}
-	if len(c.CodexCandidateSites) == 0 {
-		c.CodexCandidateSites = defaultCodexCandidateSites()
-	}
+	// 旧版本会把 IP 当成域名后缀存进域名名单（TUN 下永远匹配不到）；
+	// 加载时移到对应的 IP/CIDR 名单，而不是悄悄丢掉。
+	c.DomesticDomains, c.DomesticCIDRs = moveIPDomainEntries(c.DomesticDomains, c.DomesticCIDRs)
+	c.ForeignDomains, c.ForeignCIDRs = moveIPDomainEntries(c.ForeignDomains, c.ForeignCIDRs)
 	if isLegacyDefaultDomesticDomains(c.DomesticDomains) {
 		c.DomesticDomains = defaultDomesticDomains()
 	}
-	c.DomesticDomains = mergeDefaultDomesticDomains(c.DomesticDomains)
+	c.RemovedDefaultDomesticDomains = normalizeRemovedDefaults(c.RemovedDefaultDomesticDomains)
+	c.DomesticDomains = mergeDefaultDomesticDomains(c.DomesticDomains, c.RemovedDefaultDomesticDomains)
 	if c.PreferredSite == "" || !utf8.ValidString(c.PreferredSite) {
 		c.PreferredSite = defaultPreferredSite(c.VPNSites)
 		return
@@ -576,11 +764,76 @@ func isLegacyDefaultDomesticDomains(domains []string) bool {
 	return true
 }
 
-func mergeDefaultDomesticDomains(domains []string) []string {
-	merged := defaultDomesticDomains()
-	seen := make(map[string]struct{}, len(merged)+len(domains))
-	for _, domain := range merged {
+// moveIPDomainEntries 把域名名单里的 IP 字面量移到 CIDR 名单（去重），其余条目原样保留。
+func moveIPDomainEntries(domains, cidrs []string) ([]string, []string) {
+	var keep []string
+	moved := false
+	for _, entry := range domains {
+		if kind, canon, err := ParseRuleTarget(entry); err == nil && kind == RuleCIDR {
+			moved = true
+			if !slices.Contains(cidrs, canon) {
+				cidrs = append(cidrs, canon)
+			}
+			continue
+		}
+		keep = append(keep, entry)
+	}
+	if !moved {
+		return domains, cidrs
+	}
+	return keep, cidrs
+}
+
+// normalizeRemovedDefaults 只保留确实属于内置名单的域名，去重并保持顺序。
+func normalizeRemovedDefaults(removed []string) []string {
+	if len(removed) == 0 {
+		return nil
+	}
+	defaults := make(map[string]struct{})
+	for _, d := range defaultDomesticDomains() {
+		defaults[d] = struct{}{}
+	}
+	out := make([]string, 0, len(removed))
+	seen := make(map[string]struct{}, len(removed))
+	for _, domain := range removed {
+		domain = NormalizeDomain(domain)
+		if _, ok := defaults[domain]; !ok {
+			continue
+		}
+		if _, dup := seen[domain]; dup {
+			continue
+		}
 		seen[domain] = struct{}{}
+		out = append(out, domain)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isDefaultDomesticDomain(domain string) bool {
+	for _, d := range defaultDomesticDomains() {
+		if d == domain {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeDefaultDomesticDomains(domains, removedDefaults []string) []string {
+	skip := make(map[string]struct{}, len(removedDefaults))
+	for _, domain := range removedDefaults {
+		skip[domain] = struct{}{}
+	}
+	merged := make([]string, 0, len(domains)+len(defaultDomesticDomains()))
+	seen := make(map[string]struct{}, len(merged)+len(domains))
+	for _, domain := range defaultDomesticDomains() {
+		if _, removed := skip[domain]; removed {
+			continue
+		}
+		seen[domain] = struct{}{}
+		merged = append(merged, domain)
 	}
 	for _, domain := range domains {
 		domain = NormalizeDomain(domain)
@@ -588,6 +841,10 @@ func mergeDefaultDomesticDomains(domains []string) []string {
 			continue
 		}
 		if _, ok := seen[domain]; ok {
+			continue
+		}
+		// 持久化的名单里通常也带着内置项；被用户删掉的同样跳过。
+		if _, removed := skip[domain]; removed {
 			continue
 		}
 		seen[domain] = struct{}{}
@@ -607,7 +864,30 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return writeConfigAtomic(path, data)
+}
+
+// Publish complete configuration only after the replacement has been written.
+// A failed write/rename leaves the previous file available to the next launch.
+func writeConfigAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // IsDomesticDirect reports whether the split mode defaults traffic to direct
@@ -630,25 +910,33 @@ func NormalizeSplitMode(mode string) (string, bool) {
 }
 
 // NormalizeDomain strips protocol/path/port and returns a bare domain suffix,
-// or empty if the input is not a plausible domain.
+// or empty if the input is not a valid domain. IP literals are rejected: they
+// belong in the CIDR lists, where they are matched as addresses.
 func NormalizeDomain(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "http://")
-	raw = strings.TrimPrefix(raw, "https://")
-	if idx := strings.IndexAny(raw, "/?#"); idx >= 0 {
-		raw = raw[:idx]
-	}
-	if idx := strings.LastIndex(raw, ":"); idx >= 0 {
-		// strip port if present (but keep for IPv6 literals handled elsewhere)
-		if !strings.Contains(raw[idx+1:], ":") {
-			raw = raw[:idx]
-		}
-	}
-	raw = strings.ToLower(strings.Trim(raw, "."))
-	if raw == "" || !strings.Contains(raw, ".") {
+	kind, value, err := ParseRuleTarget(raw)
+	if err != nil || kind != RuleDomain {
 		return ""
 	}
-	return raw
+	return value
+}
+
+// removeListEntry removes target from list. An entry written by an older
+// version may not normalize any more (for example an IP saved as a domain);
+// fall back to the exact text so the user can still delete it.
+func removeListEntry(list []string, normalized, raw string) ([]string, bool) {
+	target := normalized
+	if target == "" {
+		target = strings.TrimSpace(raw)
+	}
+	if target == "" {
+		return list, false
+	}
+	for i, existing := range list {
+		if existing == target {
+			return append(list[:i], list[i+1:]...), true
+		}
+	}
+	return list, false
 }
 
 // AddForeignDomain appends a foreign domain to the whitelist (deduplicated).
@@ -674,43 +962,47 @@ func (c *Config) AddDomesticDomain(domain string) bool {
 	if domain == "" {
 		return false
 	}
+	// 用户重新添加一个之前删掉的内置域名：撤销删除记录。
+	restored := c.forgetRemovedDefault(domain)
 	for _, existing := range c.DomesticDomains {
 		if existing == domain {
-			return false
+			return restored
 		}
 	}
 	c.DomesticDomains = append(c.DomesticDomains, domain)
 	return true
 }
 
-// RemoveDomesticDomain removes a domestic domain from the whitelist.
-func (c *Config) RemoveDomesticDomain(domain string) bool {
-	domain = NormalizeDomain(domain)
-	if domain == "" {
-		return false
-	}
-	for i, existing := range c.DomesticDomains {
-		if existing == domain {
-			c.DomesticDomains = append(c.DomesticDomains[:i], c.DomesticDomains[i+1:]...)
+func (c *Config) forgetRemovedDefault(domain string) bool {
+	for i, removed := range c.RemovedDefaultDomesticDomains {
+		if removed == domain {
+			c.RemovedDefaultDomesticDomains = append(c.RemovedDefaultDomesticDomains[:i:i], c.RemovedDefaultDomesticDomains[i+1:]...)
+			if len(c.RemovedDefaultDomesticDomains) == 0 {
+				c.RemovedDefaultDomesticDomains = nil
+			}
 			return true
 		}
 	}
 	return false
 }
 
+// RemoveDomesticDomain removes a domestic domain from the whitelist. Removing a
+// built-in domain is remembered, otherwise the next load would merge it back.
+func (c *Config) RemoveDomesticDomain(domain string) bool {
+	normalized := NormalizeDomain(domain)
+	var removed bool
+	c.DomesticDomains, removed = removeListEntry(c.DomesticDomains, normalized, domain)
+	if removed && normalized != "" && isDefaultDomesticDomain(normalized) && !slices.Contains(c.RemovedDefaultDomesticDomains, normalized) {
+		c.RemovedDefaultDomesticDomains = append(c.RemovedDefaultDomesticDomains, normalized)
+	}
+	return removed
+}
+
 // RemoveForeignDomain removes a foreign domain from the whitelist.
 func (c *Config) RemoveForeignDomain(domain string) bool {
-	domain = NormalizeDomain(domain)
-	if domain == "" {
-		return false
-	}
-	for i, existing := range c.ForeignDomains {
-		if existing == domain {
-			c.ForeignDomains = append(c.ForeignDomains[:i], c.ForeignDomains[i+1:]...)
-			return true
-		}
-	}
-	return false
+	var removed bool
+	c.ForeignDomains, removed = removeListEntry(c.ForeignDomains, NormalizeDomain(domain), domain)
+	return removed
 }
 
 // AddForeignCIDR appends a foreign IP/CIDR to the whitelist (deduplicated,
@@ -747,32 +1039,18 @@ func (c *Config) AddDomesticCIDR(cidr string) bool {
 
 // RemoveDomesticCIDR removes a domestic IP/CIDR from the whitelist.
 func (c *Config) RemoveDomesticCIDR(cidr string) bool {
-	canon, ok := canonicalCIDR(cidr)
-	if !ok {
-		return false
-	}
-	for i, existing := range c.DomesticCIDRs {
-		if existing == canon {
-			c.DomesticCIDRs = append(c.DomesticCIDRs[:i], c.DomesticCIDRs[i+1:]...)
-			return true
-		}
-	}
-	return false
+	canon, _ := canonicalCIDR(cidr)
+	var removed bool
+	c.DomesticCIDRs, removed = removeListEntry(c.DomesticCIDRs, canon, cidr)
+	return removed
 }
 
 // RemoveForeignCIDR removes a foreign IP/CIDR from the whitelist.
 func (c *Config) RemoveForeignCIDR(cidr string) bool {
-	canon, ok := canonicalCIDR(cidr)
-	if !ok {
-		return false
-	}
-	for i, existing := range c.ForeignCIDRs {
-		if existing == canon {
-			c.ForeignCIDRs = append(c.ForeignCIDRs[:i], c.ForeignCIDRs[i+1:]...)
-			return true
-		}
-	}
-	return false
+	canon, _ := canonicalCIDR(cidr)
+	var removed bool
+	c.ForeignCIDRs, removed = removeListEntry(c.ForeignCIDRs, canon, cidr)
+	return removed
 }
 
 func canonicalCIDR(cidr string) (string, bool) {

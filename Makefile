@@ -1,4 +1,4 @@
-.PHONY: icons build run clean test install package
+.PHONY: icons build run clean test test-race install package
 
 icons:
 	go run ./tools/icon_gen
@@ -17,6 +17,9 @@ clean:
 
 test:
 	go test ./internal/... -v
+
+test-race:
+	go test -race ./cmd/... ./internal/...
 
 install: build
 	powershell -Command "$$ws = New-Object -ComObject WScript.Shell; $$sc = $$ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Split Tunnel.lnk'); $$sc.TargetPath = '$(CURDIR)\\bin\\anyconnect-split.exe'; $$sc.WorkingDirectory = '$(CURDIR)\\bin'; $$sc.IconLocation = '$(CURDIR)\\bin\\app.ico'; $$sc.Description = 'AnyConnect Split Tunnel'; $$sc.Save()"

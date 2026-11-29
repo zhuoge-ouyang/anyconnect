@@ -1,7 +1,6 @@
 package config
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -16,20 +15,11 @@ func TestDefaultConfigIncludesVPNSites(t *testing.T) {
 	if cfg.IPv6SplitEnabled {
 		t.Fatal("DefaultConfig().IPv6SplitEnabled = true, want false")
 	}
-	if cfg.CodexPreferredSite != DefaultGlobalPreferredSite {
-		t.Fatalf("DefaultConfig().CodexPreferredSite = %q, want Australia site", cfg.CodexPreferredSite)
-	}
 	if cfg.TrafficBackend != TrafficBackendAuto {
 		t.Fatalf("DefaultConfig().TrafficBackend = %q, want auto", cfg.TrafficBackend)
 	}
 	if cfg.LogLevel != "warn" {
 		t.Fatalf("DefaultConfig().LogLevel = %q, want warn", cfg.LogLevel)
-	}
-	if len(cfg.CodexCandidateSites) == 0 {
-		t.Fatal("DefaultConfig().CodexCandidateSites is empty")
-	}
-	if strings.Contains(cfg.CodexCandidateSites[0], "国内") {
-		t.Fatalf("DefaultConfig().CodexCandidateSites[0] = %q, want global site first", cfg.CodexCandidateSites[0])
 	}
 }
 
@@ -203,15 +193,29 @@ func TestNormalizeTrafficBackend(t *testing.T) {
 	}
 }
 
-func TestNormalizeUsesGlobalCodexCandidatesWhenMissing(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.CodexCandidateSites = nil
-	cfg.normalize()
-	if len(cfg.CodexCandidateSites) == 0 {
-		t.Fatal("normalize() CodexCandidateSites is empty")
+// 旧版本在 Codex 模式下实际连接的是 codex_preferred_site。删除智能选线后，
+// 自动连接只看 preferred_site，必须把正在用的线路迁过来。
+func TestMigrateLegacyCodexSite(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     map[string]any
+		want    string
+		changed bool
+	}{
+		{"active codex site moves to preferred", map[string]any{"codex_mode_active": true, "codex_preferred_site": "22.日本"}, "22.日本", true},
+		{"inactive codex mode keeps preferred", map[string]any{"codex_mode_active": false, "codex_preferred_site": "22.日本"}, DefaultPreferredSite, false},
+		{"unknown codex site keeps preferred", map[string]any{"codex_mode_active": true, "codex_preferred_site": "99.不存在"}, DefaultPreferredSite, false},
+		{"missing keys keep preferred", map[string]any{}, DefaultPreferredSite, false},
+		{"same site is not a change", map[string]any{"codex_mode_active": true, "codex_preferred_site": DefaultPreferredSite}, DefaultPreferredSite, false},
 	}
-	if strings.Contains(cfg.CodexCandidateSites[0], "国内") {
-		t.Fatalf("normalize() CodexCandidateSites[0] = %q, want global site first", cfg.CodexCandidateSites[0])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			changed := migrateLegacyCodexSite(cfg, tt.raw)
+			if changed != tt.changed || cfg.PreferredSite != tt.want {
+				t.Fatalf("migrateLegacyCodexSite() changed=%v preferred=%q, want changed=%v preferred=%q", changed, cfg.PreferredSite, tt.changed, tt.want)
+			}
+		})
 	}
 }
 
@@ -255,7 +259,7 @@ func TestNormalizeLegacyConfigDefaultsToForeignDirect(t *testing.T) {
 	cfg := DefaultConfig()
 	// Simulate an old config file that never had split_mode set.
 	cfg.SplitMode = ""
-	cfg.normalizeWith(false) // hasSplitMode=false => legacy
+	cfg.normalizeWith(false, false) // hasSplitMode=false => legacy
 	if cfg.SplitMode != SplitModeForeignDirect {
 		t.Fatalf("legacy normalize SplitMode = %q, want foreign_direct", cfg.SplitMode)
 	}

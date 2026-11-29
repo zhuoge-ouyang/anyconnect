@@ -8,6 +8,15 @@ split_tunnel_enabled: true
 traffic_backend: "auto"
 openconnect_path: ""
 sing_box_path: ""
+# 本地 DNS（国内直连、国内域名使用）。留空 = 自动使用本机网卡上 DHCP 下发的 IPv4 DNS，
+# 探测不到才回退到 114.114.114.114。可填死固定值，例如 "223.5.5.5"。
+local_dns_server: ""
+isp_proxy:
+  enabled: false
+  server: ""
+  port: 0
+  protocol: "socks5"
+  credential_target: "AnyConnectSplitTunnel/ISPProxy"
 ipv6_split_enabled: false
 auto_start: false
 auto_connect: false
@@ -26,6 +35,7 @@ codex_candidate_sites:
   - "25.英国"
   - "24.美国"
 
+# >>> 以下名单由 internal/config 生成，请勿手工修改（go test ./internal/config -run TestDistTemplateListsMatchBuiltInDefaults -update）
 domestic_domain_exceptions:
   # 百度
   - "baidu.com"
@@ -33,14 +43,14 @@ domestic_domain_exceptions:
   - "bdimg.com"
   - "baidubce.com"
   - "hao123.com"
-  # 新浪 / 微博
+  # 新浪/微博
   - "sina.com"
   - "sina.com.cn"
   - "sinaimg.cn"
   - "weibo.com"
   - "weibo.cn"
   - "t.cn"
-  # 微信 / TIM / 腾讯基础服务
+  # 微信/TIM/腾讯基础服务
   - "qq.com"
   - "wechat.com"
   - "weixin.qq.com"
@@ -63,7 +73,7 @@ domestic_domain_exceptions:
   - "bilivideo.com"
   - "hdslb.com"
   - "b23.tv"
-  # 淘宝 / 天猫 / 闲鱼 / 阿里电商
+  # 淘宝/天猫/闲鱼/阿里电商
   - "taobao.com"
   - "tmall.com"
   - "tmall.hk"
@@ -88,7 +98,7 @@ domestic_domain_exceptions:
   - "xiaohongshu.com"
   - "xhscdn.com"
   - "xhslink.com"
-  # 抖音 / 字节
+  # 抖音/字节
   - "douyin.com"
   - "iesdouyin.com"
   - "douyinpic.com"
@@ -157,6 +167,7 @@ domestic_domain_exceptions:
   # 11 对战平台
   - "5211game.com"
   - "www.5211game.com"
+# <<< 生成名单结束
 
 # 国外 VPN 优先模式下可手动追加的国内 IP/CIDR 白名单。
 domestic_ip_exceptions: []
@@ -171,6 +182,7 @@ route_entry_limit: 2000
 
 # 国内直连模式下走 VPN 的国外域名白名单（domain_suffix 匹配，覆盖子域）。
 # 当某个国外网站无法连通时，把域名加到下面即可走 VPN。
+# >>> 以下名单由 internal/config 生成，请勿手工修改（go test ./internal/config -run TestDistTemplateListsMatchBuiltInDefaults -update）
 foreign_domain_exceptions:
   # 视频
   - "pornhub.com"
@@ -213,28 +225,21 @@ foreign_domain_exceptions:
   # Hugging Face 模型下载及存储/CDN 重定向
   - "huggingface.co"
   - "hf.co"
+# <<< 生成名单结束
 
 # 国内直连模式下走 VPN 的国外 IP/CIDR 白名单（可选，留空即可）。
 # 例如：- "1.2.3.0/24"
 foreign_ip_exceptions: []
 
-update_interval_days: 7
-last_update: "0001-01-01T00:00:00Z"
 log_level: "info"
 
 vpn_sites:
   - name: "01.国内专线-上海节点"
     server: "https://api008621.ciscovnp.com:10000"
-  - name: "02.国内专线-杭州节点"
-    server: "https://api008621.ciscovnp.com:10000"
   - name: "03.国内专线-深圳节点"
     server: "https://api008620.ciscovnp.com:10000"
   - name: "04.国内专线-北京节点"
     server: "https://api008610.ciscovnp.com:10000"
-  - name: "05.国内专线-贵州节点"
-    server: "https://api008620.ciscovnp.com:10000"
-  - name: "06.国内专线-徐州节点"
-    server: "https://api008621.ciscovnp.com:10000"
   - name: "10.香港地区"
     server: "https://api0852.ciscovnp.com:10000"
   - name: "11.台湾地区"
@@ -253,8 +258,6 @@ vpn_sites:
     server: "https://api0001.ciscovnp.com:10000"
   - name: "25.英国"
     server: "https://api0044.ciscovnp.com:10000"
-  - name: "26.加拿大"
-    server: "https://api0001.ciscovnp.com:10000"
   - name: "27.土耳其"
     server: "https://api0090.ciscovnp.com:10000"
   - name: "28.南非"

@@ -46,14 +46,18 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1
 
 ## 目录导览
 
-- `cmd/main.go`: 主程序入口；管理员提权、单实例、托盘启动、连接编排、路由刷新、ChatGPT/Codex 智能选线。
+- `cmd/main.go`: 主程序入口：`main()` 只有三行（建 `app`、`run()`），其余是包级辅助函数。
+- `cmd/app.go`: `app` 结构体，主程序全部长生命周期状态（76 个字段，按启动步骤分组）。
+- `cmd/startup.go`: 启动序列。`run()` 按顺序调用 8 个步骤方法，最后 `wireTray` / `wireDashboard` / `watchState` 常驻。改启动流程看这里。
+- `cmd/app_helpers.go`: `app` 的辅助方法（日志、配置、进度、状态、路由操作上下文、网络变化、托盘/管理台动作）。
+- `cmd/route_apply.go`: 把分流规则落成真实路由（TUN 刷新 sing-box 规则文件 / Cisco 静态后端写路由表）。依赖通过 `routeApplierDeps` 显式传入，改了路由相关行为先看这里的测试。
+- `cmd/connect_flow.go`: 连接/断开/自动恢复编排（选后端、回退 Cisco、退避重连、清理残留）。依赖通过 `connectFlowDeps` 传入，可用假 TUN/假托盘写单测。
 - `cmd/installer/main.go`: Windows 安装器；释放 payload、创建快捷方式、检测/安装 Cisco 客户端、启动主程序。
 - `internal/config`: 配置结构、默认值、配置归一化、Cisco `vpncli.exe` 自动探测。
 - `internal/vpn`: Cisco `vpncli.exe` 连接、断开、状态检测和冲突进程清理。
 - `internal/tun`: OpenConnect + sing-box TUN 会话管理、配置生成、TUN 进程清理。
 - `internal/route`: Windows `netsh` / `route print` 路由批处理、CIDR 汇总、残留路由恢复。
 - `internal/monitor`: VPN 状态机、Cisco 适配器/默认路由检测、IPv4/IPv6 默认网关检测。
-- `internal/ipdb`: APNIC CN IPv4/IPv6 CIDR 下载、解析、缓存。
 - `internal/domainroute`: 将配置里的国内域名例外解析成主机路由。
 - `internal/tray`: 托盘菜单、状态文字、图标状态、托盘点击行为。
 - `internal/ui`: 登录窗口和 PowerShell WinForms 管理台。
@@ -62,18 +66,22 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1
 - `internal/autostart`: Windows 开机自启配置。
 - `tools/package.ps1`: 构建自包含安装器并准备 installer payload。
 - `tools/icon_gen`: 生成图标和托盘图标数据。
-- `tools/ipdb_seed`: 为安装包准备 `data/china_ip_list.txt`。
 - `configs/config.yaml`: 本机开发/运行配置，可能包含个人偏好。
 - `configs/config.dist.yaml`: 发布配置模板，打包时复制为安装包内的 `configs/config.yaml`。
-- `data/china_ip_list.txt`: 中国 IP 段种子数据。
 - `docs/packaging.md`: 打包行为和隐私说明。
 
 ## 开发原则
 
 - 优先保持 Windows 行为真实可靠。涉及管理员权限、路由表、服务、托盘、快捷方式、Credential Manager 的变更，应考虑真实用户机器上的失败路径。
 - 默认不要改 `configs/config.yaml` 中的个人运行偏好，发布模板应改 `configs/config.dist.yaml`。
+- 默认名单（国内域名、国外白名单）只写在 `internal/config/config.go` 的
+  `builtInDomesticDomainGroups` / `builtInForeignDomainGroups`。`configs/config.dist.yaml`
+  里那两段带 `# >>> 以下名单由 internal/config 生成` 标记的内容由
+  `go test ./internal/config -run TestDistTemplateListsMatchBuiltInDefaults -update` 生成，
+  不要手工改；`TestDistTemplateListsMatchBuiltInDefaults` 会在两边不一致时失败。
+  Android 端还留着自己的一份名单，属于尚未统一的第二份数据源。
 - 不要把密码、用户名、日志、`data/applied_routes.json` 或本机安装路径写入发布产物。
-- 静态路由和 TUN 后端都要维护。改连接流程时同时检查 `internal/tun`、`internal/vpn`、`internal/route`、`cmd/main.go` 的交互。
+- 静态路由和 TUN 后端都要维护。改连接流程时同时检查 `internal/tun`、`internal/vpn`、`internal/route`、`cmd/connect_flow.go`、`cmd/route_apply.go` 的交互。
 - 路由写入/删除必须可取消、可恢复，并能处理“已存在”“不存在”等 Windows 本地化错误文本。
 - 托盘和管理台状态要保持一致：托盘状态通过 `StatusListener` 写入 dashboard snapshot，管理台通过 command JSON 请求动作。
 - UI 文案以中文为主。面向用户的错误提示不要暴露过多内部进程名，除非对排障有帮助。
@@ -106,7 +114,7 @@ go test ./internal/... ./cmd/... -v
 - OpenConnect + sing-box 工具存在时能进入 TUN 后端。
 - 缺少 TUN 工具时能按配置回退 Cisco 静态路由。
 - VPN 断开和程序退出会清理路由。
-- `split-tunnel.log` 中没有密码或敏感信息。
+- `logs/split-tunnel-YYYY-MM-DD.log` 中没有密码或敏感信息；按本地日期保留当天及前 6 天，详见 `docs/logging.md`。
 
 ## 打包注意事项
 
@@ -125,7 +133,7 @@ go test ./internal/... ./cmd/... -v
 
 ## 高风险区域
 
-- `cmd/main.go`: 连接状态、后端选择、路由刷新、断开清理都集中在这里，小改动也可能影响实际网络。
+- `cmd/startup.go` / `cmd/app.go`: 启动顺序和全部运行状态都在这里，小改动也可能影响实际网络。路由应用在 `cmd/route_apply.go`、连接/断开/恢复在 `cmd/connect_flow.go`，改这三块优先看各自的测试。
 - `internal/tun/session.go`: 会启动/杀掉 OpenConnect 和 sing-box 进程，并生成运行时脚本和 sing-box 配置。
 - `internal/route/manager.go`: 会操作 Windows 路由表。不要在测试里真实写系统路由，除非测试明确隔离并由用户同意。
 - `tools/package.ps1`: 会复制本地二进制和 payload。改动前确认不会把本机隐私文件带进安装器。

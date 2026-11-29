@@ -3,6 +3,7 @@ package com.msitools.anyconnectmobile.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,13 +12,29 @@ class VpnSiteCatalogTest {
     fun defaultCatalogContainsDistributionSitesWithoutCredentials() {
         val sites = VpnSiteCatalog.defaultSites()
 
-        assertEquals(18, sites.size)
+        assertEquals(14, sites.size)
+        assertEquals(sites.size, sites.map { it.server.lowercase() }.distinct().size)
         assertEquals("01.国内专线-上海节点", sites.first().name)
         assertEquals("https://api008621.ciscovnp.com:10000", sites.first().server)
         assertEquals("28.南非", sites.last().name)
         assertTrue(sites.all { it.server.startsWith("https://") })
         assertFalse(sites.any { it.name.contains("Yyy", ignoreCase = true) })
         assertFalse(sites.any { it.server.contains("Yyy", ignoreCase = true) })
+    }
+
+    @Test
+    fun retiredDuplicateNamesResolveToKeptSiteWithSameServer() {
+        val cases = mapOf(
+            "02.国内专线-杭州节点" to "01.国内专线-上海节点",
+            "06.国内专线-徐州节点" to "01.国内专线-上海节点",
+            "05.国内专线-贵州节点" to "03.国内专线-深圳节点",
+            "26.加拿大" to "24.美国",
+        )
+        for ((retired, kept) in cases) {
+            assertEquals(kept, VpnSiteCatalog.findPreferred(retired)?.name)
+            assertFalse(VpnSiteCatalog.defaultSites().any { it.name == retired })
+        }
+        assertNull(VpnSiteCatalog.findPreferred("99.不存在"))
     }
 
     @Test

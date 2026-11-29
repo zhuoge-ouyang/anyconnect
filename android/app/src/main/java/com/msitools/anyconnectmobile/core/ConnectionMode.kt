@@ -11,9 +11,9 @@ enum class ConnectionMode(
         ruleHint = "国内直连时，在这里添加需要走 VPN 的国外 IP、CIDR 或网址，每行一个",
     ),
     FOREIGN_DIRECT(
-        label = "国外直连",
+        label = "VPN 优先",
         ruleTitle = "国内 IP / 网址白名单",
-        ruleHint = "国外直连时，在这里添加需要国内直连的 IP、CIDR 或网址，每行一个",
+        ruleHint = "VPN 优先时，在这里添加需要国内直连的 IP、CIDR 或网址，每行一个",
     );
 
     companion object {

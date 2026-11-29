@@ -1,0 +1,27 @@
+# Generated binaries, installation payloads, and verification artifacts.
+/bin/
+/artifacts/
+/dist/
+/release/
+/release-*/
+/cmd/installer/payload/
+/native/**/bin/
+/native/**/obj/
+/android/.gradle/
+/android/.kotlin/
+/android/**/build/
+
+# Local agent state, runtime configuration, logs, and temporary output.
+/.qoder/
+/.superpowers/
+/.tmp-openconnect/
+/logs/
+*.log
+/configs/config.yaml
+/android/local.properties
+/data/applied_routes.json
+/data/applied_vpn_routes.json
+
+# This Go module replaces systray with this maintained source dependency.
+!/third_party/
+!/third_party/systray/

@@ -37,7 +37,9 @@ func TestRemovalModesPreserveUnknownFiles(t *testing.T) {
 		t.Run(map[bool]string{true: "preserve", false: "remove-known-data"}[preserve], func(t *testing.T) {
 			root := t.TempDir()
 			files := []string{"anyconnect-split.exe", "openconnect/a.dll", "configs/config.yaml", "data/china_ip_list.txt"}
-			for _, name := range append(files, "notes.txt", "data/my-file.txt", "split-tunnel.log", "uninstall.exe") {
+			logs := []string{"split-tunnel.log", "split-tunnel.log.1", "split-tunnel.log.2", "split-tunnel.log.3", "logs/split-tunnel-2026-09-30.log", "logs/split-tunnel-2026-10-01.log", "logs/split-tunnel-2026-10-01.001.log", "logs/split-tunnel-2026-10-01.002.log", "logs/split-tunnel-2026-10-01.1000.log"}
+			unknown := []string{"notes.txt", "data/my-file.txt", "split-tunnel.log.4", "logs/notes.txt", "logs/split-tunnel-2026-02-30.log", "logs/split-tunnel-2026-02-30.001.log", "logs/split-tunnel-2026-10-01.000.log", "logs/split-tunnel-2026-10-01.0001.log", "logs/split-tunnel-2026-10-01.1.log", "logs/split-tunnel-2026-10-01.001.log.bak", "logs/split-tunnel.log", "logs/nested/split-tunnel-2026-10-01.log", "uninstall.exe"}
+			for _, name := range append(append(append([]string{}, files...), logs...), unknown...) {
 				put(t, root, name, "test")
 			}
 			h := fakeHooks()
@@ -57,7 +59,7 @@ func TestRemovalModesPreserveUnknownFiles(t *testing.T) {
 			if !removedRecord || !scheduled {
 				t.Fatal("missing finalization")
 			}
-			for _, name := range []string{"notes.txt", "data/my-file.txt", "uninstall.exe"} {
+			for _, name := range unknown {
 				if _, err := os.Stat(filepath.Join(root, name)); err != nil {
 					t.Fatal(name, err)
 				}
@@ -67,11 +69,62 @@ func TestRemovalModesPreserveUnknownFiles(t *testing.T) {
 					t.Fatal(name, err)
 				}
 			}
-			for _, name := range []string{"configs/config.yaml", "data/china_ip_list.txt", "split-tunnel.log"} {
+			for _, name := range append([]string{"configs/config.yaml", "data/china_ip_list.txt"}, logs...) {
 				_, err := os.Stat(filepath.Join(root, name))
 				if preserve && err != nil || !preserve && !os.IsNotExist(err) {
 					t.Fatal(name, err)
 				}
+			}
+		})
+	}
+}
+
+func TestManagedLogDirectoryRejectedBeforeChanges(t *testing.T) {
+	for _, name := range []string{"split-tunnel-2026-10-01.log", "split-tunnel-2026-10-01.001.log"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			app := put(t, root, "anyconnect-split.exe", "test")
+			victim := put(t, root, filepath.Join("logs", name, "keep.txt"), "keep")
+			if err := uninstall(root, []string{"anyconnect-split.exe"}, false, fakeHooks()); err == nil {
+				t.Fatal("accepted matching log directory")
+			}
+			for _, path := range []string{app, victim} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := removalPaths(root, []string{"anyconnect-split.exe"}, true); err != nil {
+				t.Fatal("preserve mode inspected retained logs", err)
+			}
+		})
+	}
+}
+
+func TestManagedLogJunctionRejectedBeforeChanges(t *testing.T) {
+	for _, rel := range []string{"logs", "logs/split-tunnel-2026-10-01.log", "logs/split-tunnel-2026-10-01.001.log"} {
+		t.Run(rel, func(t *testing.T) {
+			root := t.TempDir()
+			outside := t.TempDir()
+			app := put(t, root, "anyconnect-split.exe", "test")
+			victim := put(t, outside, "split-tunnel-2026-10-01.log", "keep")
+			link := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path "+psQuote(link)+" -Target "+psQuote(outside)+" | Out-Null")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("create isolated log junction: %v %s", err, output)
+			}
+			if err := uninstall(root, []string{"anyconnect-split.exe"}, false, fakeHooks()); err == nil {
+				t.Fatal("accepted log junction")
+			}
+			for _, path := range []string{app, victim} {
+				if _, err := os.Stat(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := removalPaths(root, []string{"anyconnect-split.exe"}, true); err != nil {
+				t.Fatal("preserve mode inspected retained log junction", err)
 			}
 		})
 	}

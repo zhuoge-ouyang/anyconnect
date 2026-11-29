@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$OutputPath,
-    [string]$Version = '1.0.5.0',
+    [string]$Version = '1.0.7.0',
     [string]$Publisher = ''
 )
 $ErrorActionPreference = 'Stop'

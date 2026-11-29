@@ -48,10 +48,12 @@ namespace SplitTunnel.UI {
                     using (var watch = new Timer { Interval = 500 }) {
                         watch.Tick += delegate { if (parent.HasExited) Environment.Exit(0); };
                         watch.Start();
-                        if (form is DashboardForm) form.Shown += delegate { WriteResponse("{\"ready\":true}"); };
+                        if (form is DashboardForm || form is ConnectionProgressForm) form.Shown += delegate { WriteResponse("{\"ready\":true}"); };
                         Application.Run(form);
                         var login = form as LoginForm;
                         if (login != null) WriteResponse(Json.Codec.Serialize(login.Result));
+                        var profile = form as ProfileSyncForm;
+                        if (profile != null) WriteResponse(Json.Codec.Serialize(profile.Result));
                     }
                 }
                 return 0;
@@ -69,6 +71,9 @@ namespace SplitTunnel.UI {
             switch (mode) {
                 case "login": return new LoginForm(request);
                 case "dashboard": return new DashboardForm(request);
+                case "connection-progress": return new ConnectionProgressForm(request);
+                case "profile-sync": return new ProfileSyncForm(request);
+                case "diagnostics": return new DiagnosticsForm(request);
                 case "installer": return new InstallerForm(request);
                 default: throw new ArgumentException("未知界面模式。");
             }
@@ -79,11 +84,41 @@ namespace SplitTunnel.UI {
         internal static readonly Color Ink = Color.FromArgb(13,66,56), Muted = Color.FromArgb(109,125,133), Paper = Color.FromArgb(255,254,248), Cyan = Color.FromArgb(13,135,161), Amber = Color.FromArgb(164,111,27);
         internal readonly string AssetRoot;
         private readonly List<Image> images = new List<Image>();
+        private readonly Size designSize;
+        private bool displayScaled;
+        protected bool ApplyingDisplayScale;
+        protected float DisplayScale=1f;
         internal Surface(string title, Size size, string assets) {
+            // All forms are constructed in 96-DPI logical coordinates. Do not let layout
+            // events scale a partly-built control tree; apply the display scale once in OnLoad.
+            AutoScaleMode=AutoScaleMode.None;designSize=size;
             Text=title; ClientSize=size; AssetRoot=assets; BackColor=Paper; Font=UiFont(10); StartPosition=FormStartPosition.CenterScreen;
-            AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
             if (File.Exists(Path.Combine(assets,"app.ico"))) Icon=new Icon(Path.Combine(assets,"app.ico"));
         }
+        protected override void OnLoad(EventArgs e){
+            if(!displayScaled)using(var g=CreateGraphics())ApplyDisplayScale(g.DpiX/96f,Screen.FromControl(this).WorkingArea.Size);
+            base.OnLoad(e);
+        }
+        internal void ApplyDisplayScale(float scale,Size workingArea){
+            if(displayScaled)throw new InvalidOperationException("The initial display scale has already been applied.");
+            if(scale<=0||workingArea.Width<=0||workingArea.Height<=0)throw new ArgumentOutOfRangeException();
+            displayScaled=true;ApplyingDisplayScale=true;DisplayScale=scale;
+            Size minimum=MinimumSize;MinimumSize=Size.Empty;
+            SuspendLayout();
+            try{
+                Scale(new SizeF(scale,scale));
+                ScaleRegions(this,scale);
+                ClientSize=new Size((int)Math.Round(designSize.Width*scale),(int)Math.Round(designSize.Height*scale));
+                AutoScroll=true;AutoScrollMinSize=ClientSize;
+                Size=new Size(Math.Min(Width,workingArea.Width),Math.Min(Height,workingArea.Height));
+                MinimumSize=new Size(Math.Min((int)(minimum.Width*scale),workingArea.Width),Math.Min((int)(minimum.Height*scale),workingArea.Height));
+            }finally{ApplyingDisplayScale=false;ResumeLayout(true);}
+            LayoutForDisplay();
+        }
+        private static void ScaleRegions(Control parent,float scale){
+            foreach(Control child in parent.Controls){if(child.Region!=null){var old=child.Region;var scaled=old.Clone();using(var matrix=new Matrix()){matrix.Scale(scale,scale);scaled.Transform(matrix);}child.Region=scaled;old.Dispose();}ScaleRegions(child,scale);}
+        }
+        protected virtual void LayoutForDisplay(){}
         internal static Font UiFont(float size, bool bold=false) { return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular); }
         internal static T Place<T>(Control parent,T control,int x,int y,int w,int h) where T:Control {
             control.SetBounds(x,y,w,h);parent.Controls.Add(control);return control;
@@ -93,6 +128,14 @@ namespace SplitTunnel.UI {
         }
         internal static Button Button(Control p,int x,int y,int w,int h,string text,Action action=null,bool primary=false) {
             var b=Place(p,new Button {Text=text,FlatStyle=FlatStyle.Flat,BackColor=primary?Cyan:Color.FromArgb(235,245,248),ForeColor=primary?Color.White:Ink,Cursor=Cursors.Hand,Font=UiFont(10)},x,y,w,h);
+            b.FlatAppearance.BorderSize=0;
+            if(action!=null)b.Click+=delegate { try { action(); } catch(Exception ex) { MessageBox.Show(b.FindForm(),ex.Message,"操作未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning); } };
+            return b;
+        }
+        // Link 是“文字链接”样式的按钮：无边框、无底色，用来把独立对话框挂到页面上
+        // 而不占一整块版面（登录页的二维码和充值说明就是这种）。
+        internal static Button Link(Control p,int x,int y,int w,int h,string text,Action action) {
+            var b=Place(p,new Button {Text=text,FlatStyle=FlatStyle.Flat,BackColor=p.BackColor,ForeColor=Cyan,Cursor=Cursors.Hand,Font=UiFont(9)},x,y,w,h);
             b.FlatAppearance.BorderSize=0;
             if(action!=null)b.Click+=delegate { try { action(); } catch(Exception ex) { MessageBox.Show(b.FindForm(),ex.Message,"操作未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning); } };
             return b;
@@ -139,16 +182,73 @@ namespace SplitTunnel.UI {
     }
 
     internal sealed class CommandWriter {
+        // 与 Go 侧 dashboard.DefaultPipeName 保持一致。管理台优先走命名管道，
+        // 连不上（老版本主程序、管道被占用）再退回文件命令目录。
+        internal static string PipeName="AnyConnectSplitTunnel-dashboard";
         private readonly string directory;
+        private System.IO.Pipes.NamedPipeClientStream pipe;
+        private StreamReader pipeReader;
+        private StreamWriter pipeWriter;
+        private bool pipeUnavailable;
         internal CommandWriter(string dir){directory=dir;}
         internal void Write(string action,object enabled=null,string value=null) {
             var data=new Dictionary<string,object>{{"action",action},{"created_at",DateTime.UtcNow.ToString("o")}};
             if(enabled!=null)data["enabled"]=enabled;if(value!=null)data["value"]=value;
+            string rejection;
+            if(TryWritePipe(data,out rejection)){
+                if(rejection!=null)throw new InvalidOperationException(rejection);
+                return;
+            }
+            WriteFile(data);
+        }
+        private void WriteFile(Dictionary<string,object> data){
             Directory.CreateDirectory(directory);
             string path=Path.Combine(directory,DateTime.UtcNow.Ticks+"-"+Guid.NewGuid().ToString("N")+".json");
             string temp=path+".tmp";
             try {File.WriteAllText(temp,Json.Codec.Serialize(data),new UTF8Encoding(false));File.Move(temp,path);}
             finally {if(File.Exists(temp))File.Delete(temp);}
+        }
+        // TryWritePipe 返回 true 表示命令已经由管道处理（成功或服务端明确拒绝）。
+        // 返回 false 表示管道不可用，调用方应退回文件通道。
+        private bool TryWritePipe(Dictionary<string,object> data,out string rejection){
+            rejection=null;
+            if(pipeUnavailable)return false;
+            try{
+                if(pipe==null){
+                    var client=new System.IO.Pipes.NamedPipeClientStream(".",PipeName,System.IO.Pipes.PipeDirection.InOut);
+                    // 服务端可能在换实例，给一次重试；两次都失败才退回文件通道。
+                    try{client.Connect(200);}
+                    catch(Exception){
+                        client.Dispose();
+                        client=new System.IO.Pipes.NamedPipeClientStream(".",PipeName,System.IO.Pipes.PipeDirection.InOut);
+                        client.Connect(200);
+                    }
+                    pipe=client;
+                    pipeWriter=new StreamWriter(client,new UTF8Encoding(false));
+                    pipeReader=new StreamReader(client,new UTF8Encoding(false));
+                }
+                pipeWriter.WriteLine(Json.Codec.Serialize(data));
+                pipeWriter.Flush();
+                string reply=pipeReader.ReadLine();
+                // 没有回复但写入成功：命令已经送进管道（例如 quit 让主程序直接退出），
+                // 不能当作失败退回文件通道，否则同一条命令会被投递两次。
+                if(reply==null){pipeUnavailable=true;ClosePipe();return true;}
+                var parsed=Json.Read(reply);
+                if(parsed==null)throw new IOException("命令管道返回了无法解析的回复");
+                if(!Json.Flag(parsed,"ok")){rejection=Json.Text(parsed,"error","主程序拒绝了该操作。");return true;}
+                return true;
+            }catch(Exception){
+                // 记一次就够：同一窗口内不再为每条命令等 200 毫秒。
+                pipeUnavailable=true;
+                ClosePipe();
+                return false;
+            }
+        }
+        private void ClosePipe(){
+            try{if(pipeWriter!=null)pipeWriter.Dispose();}catch(Exception){}
+            try{if(pipeReader!=null)pipeReader.Dispose();}catch(Exception){}
+            try{if(pipe!=null)pipe.Dispose();}catch(Exception){}
+            pipeWriter=null;pipeReader=null;pipe=null;
         }
     }
 
@@ -159,11 +259,10 @@ namespace SplitTunnel.UI {
         internal readonly Button Connect;
         internal Dictionary<string,object> Result=new Dictionary<string,object>{{"ok",false}};
         private readonly Dictionary<string,string> servers=new Dictionary<string,string>();
-        private bool committed;
-        internal LoginForm(Dictionary<string,object> request):base("AnyConnect 分流登录",new Size(604,811),Json.Text(request,"asset_root")) {
+        internal LoginForm(Dictionary<string,object> request):base("AnyConnect 分流登录",new Size(604,558),Json.Text(request,"asset_root")) {
             FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             BackgroundImage=LoadImage("desktop-login-bg.png");BackgroundImageLayout=ImageLayout.Stretch;
-            var shell=Place(this,new Panel{BackColor=Color.FromArgb(255,253,242)},28,24,544,770);Round(shell,18);
+            var shell=Place(this,new Panel{BackColor=Color.FromArgb(255,253,242)},28,24,544,510);Round(shell,18);
             Place(shell,new Panel{BackColor=Color.FromArgb(112,169,67)},0,0,544,5);
             Picture(shell,"app-brand.png",36,36,54,54);
             Label(shell,116,28,250,18,"VPN ROUTE LOGIN",8,false,Amber);Label(shell,114,48,280,34,"分流守卫",20,true);
@@ -179,8 +278,8 @@ namespace SplitTunnel.UI {
                 if(selected<0)foreach(string hint in new[]{"香港","台湾","日本","韩国","美国","英国","加拿大","澳大利亚"}){for(int i=0;i<Sites.Items.Count;i++)if(Convert.ToString(Sites.Items[i]).Contains(hint)){selected=i;break;}if(selected>=0)break;}
                 Sites.SelectedIndex=selected>=0?selected:0;
             }
-            Sites.DropDown+=delegate {committed=false;};Sites.SelectionChangeCommitted+=delegate {committed=true;};
-            Sites.DropDownClosed+=delegate {if(!committed&&!IsDisposed&&!Disposing)BeginInvoke((Action)delegate {if(!IsDisposed&&!Disposing&&Visible&&Sites.Enabled){Sites.Focus();Sites.DroppedDown=true;}});};
+            // 关闭下拉框但没选新节点时保持原选项（ComboBox 默认行为）。以前会强制
+            // 重新展开，Esc 关不掉、用户只能被迫选一项（T1-12/U9）。
             Label(content,22,92,180,20,"账号",10,false,Muted);Label(content,256,92,180,20,"密码",10,false,Muted);
             User=Place(content,new TextBox{Text=Json.Text(request,"saved_username"),Font=UiFont(11)},22,116,210,30);
             Password=Place(content,new TextBox{UseSystemPasswordChar=true,Font=UiFont(11)},256,116,210,30);
@@ -190,11 +289,13 @@ namespace SplitTunnel.UI {
             Label(shell,30,394,220,26,"首次使用请先确认账号套餐已开通",8,false,Muted);
             var cancel=Button(shell,256,390,96,44,"取消",delegate {Close();});cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
             Connect=Button(shell,368,390,148,44,"连接 VPN",Submit,true);AcceptButton=Connect;
-            Button(shell,394,450,122,34,"充值说明",Recharge);
-            var contact=Place(shell,new Panel{BackColor=Color.FromArgb(246,249,240)},28,500,488,238);Round(contact,16);
-            Label(contact,0,12,488,28,"联系作者",12,true).TextAlign=ContentAlignment.MiddleCenter;
-            Label(contact,0,40,488,22,"微信扫码添加作者",9,false,Muted).TextAlign=ContentAlignment.MiddleCenter;
-            Picture(contact,"wechat-contact-qr.png",149,62,190,162);
+            // 二维码和充值说明改成文字链接：这两个内容本来就有独立的对话框
+            // （ContactForm / RechargeForm），摊在登录页上会把窗口撑到 811 像素，
+            // 1366×768 的笔记本一打开就被裁掉一截。
+            Place(shell,new Panel{BackColor=Color.FromArgb(226,235,224)},28,450,488,1);
+            Link(shell,30,458,96,30,"充值说明",Recharge);
+            Link(shell,132,458,96,30,"联系作者",Contact);
+            Label(shell,236,462,292,22,"微信号 ai_creater99　·　有问题可直接联系作者",8,false,Muted);
             Shown+=delegate {Activate();if(User.Text.Length==0)User.Focus();else Password.Focus();};
         }
         internal bool Valid(){return Sites.SelectedIndex>=0 && User.Text.Trim().Length>0 && Password.Text.Trim().Length>0;}

@@ -11,8 +11,8 @@ android {
         applicationId = "com.msitools.anyconnectmobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.3.9-netd-dns"
+        versionCode = 23
+        versionName = "0.4.0-ui-v3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {

@@ -158,45 +158,6 @@ func TestExcludeCIDRsContainingIPs(t *testing.T) {
 	}
 }
 
-func TestRouteOutputHasExactCIDR(t *testing.T) {
-	output := `
-Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name
--------  --------  ---  ------------------------  ---  ------------------------
-No       Manual    0    61.80.0.0/13               21  192.168.3.1
-No       Manual    0    114.16.0.0/12              21  192.168.3.1
-No       Manual    0    211.80.0.0/12              21  192.168.3.1
-`
-	if !routeOutputHasCIDR(output, "61.80.0.0/13") {
-		t.Fatal("routeOutputHasCIDR() did not find exact route 61.80.0.0/13")
-	}
-	for _, cidr := range []string{"1.80.0.0/12", "14.16.0.0/12"} {
-		if routeOutputHasCIDR(output, cidr) {
-			t.Fatalf("routeOutputHasCIDR() matched %s by substring", cidr)
-		}
-	}
-}
-
-func TestRoutePrintOutputHasExactIPv4CIDR(t *testing.T) {
-	output := `
-IPv4 Route Table
-===========================================================================
-Active Routes:
-Network Destination        Netmask          Gateway       Interface  Metric
-        61.80.0.0      255.248.0.0      192.168.3.1     192.168.3.57     30
-       114.16.0.0      255.240.0.0      192.168.3.1     192.168.3.57     30
-       211.80.0.0      255.240.0.0      192.168.3.1     192.168.3.57     30
-===========================================================================
-`
-	if !routePrintOutputHasCIDR(output, "61.80.0.0/13") {
-		t.Fatal("routePrintOutputHasCIDR() did not find exact route 61.80.0.0/13")
-	}
-	for _, cidr := range []string{"1.80.0.0/12", "14.16.0.0/12"} {
-		if routePrintOutputHasCIDR(output, cidr) {
-			t.Fatalf("routePrintOutputHasCIDR() matched %s by substring", cidr)
-		}
-	}
-}
-
 func TestRouteMissingErrorRecognized(t *testing.T) {
 	tests := []struct {
 		err  error

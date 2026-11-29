@@ -22,6 +22,11 @@ Assert-ReleaseVersion '65535.0.0.0'
 foreach ($invalid in @('', '1.2.3', '1.2.3.4.5', '-1.0.0.0', '65536.0.0.0', '9999999999999.0.0.0')) {
     Assert-Throws { Assert-ReleaseVersion $invalid } '*version*'
 }
+$embedded = Join-Path $testDir 'embedded.bin'
+[IO.File]::WriteAllBytes($embedded, [byte[]](@(0, 1, 2) + [Text.Encoding]::ASCII.GetBytes('1.0.13.0') + @(0)))
+Assert-EmbeddedVersion -Path $embedded -Version '1.0.13.0'
+$script:checks++
+Assert-Throws { Assert-EmbeddedVersion -Path $embedded -Version '1.0.14.0' } '*does not embed release version*'
 $unsigned = New-ReleaseSigningSettings -Mode Unsigned
 Assert-True ($unsigned.Mode -eq 'Unsigned') 'Unsigned must be labeled explicitly.'
 Assert-Throws { New-ReleaseSigningSettings -Mode Unsigned -CertificateThumbprint ('A' * 40) } '*require*Authenticode*'
@@ -44,6 +49,77 @@ Assert-True ((Get-FileHash -LiteralPath $source).Hash -eq $before) 'Source resou
 $hostExe = (Get-Process -Id $PID).Path
 Invoke-ReleaseCommand $hostExe @('-NoProfile', '-Command', 'exit 0')
 Assert-Throws { Invoke-ReleaseCommand $hostExe @('-NoProfile', '-Command', 'exit 23') } '*exit code 23*'
+
+# Exercise the isolated launch seam; no network or system configuration changes.
+$originalPath = $env:PATH
+$commandHost = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+$versionOutput = Invoke-IsolatedToolVersion $commandHost '/d /c echo runtime-test' '^runtime-test$'
+Assert-True ($versionOutput -eq 'runtime-test') 'Version stdout must be preserved.'
+$pathOutput = Invoke-IsolatedToolVersion $commandHost '/d /c echo %PATH%' '.'
+Assert-True ($pathOutput -eq ([Environment]::SystemDirectory + ';' + $env:SystemRoot)) 'Tool must not use developer PATH.'
+Assert-True ($env:PATH -eq $originalPath) 'Parent PATH must remain unchanged.'
+Assert-Throws { Invoke-IsolatedToolVersion $commandHost '/d /c exit 23' '.' } '*exit 23*'
+Assert-Throws { Invoke-IsolatedToolVersion $commandHost '/d /c echo wrong-tool' '^expected-tool$' } '*cannot run independently*'
+$missingBundle = Join-Path $testDir 'missing-runtime'
+New-Item -ItemType Directory -Path $missingBundle | Out-Null
+Assert-Throws { Assert-BundledToolsRunnable $missingBundle } '*openconnect.exe*'
+New-Item -ItemType Directory -Path (Join-Path $missingBundle 'openconnect') | Out-Null
+Copy-Item -LiteralPath $commandHost -Destination (Join-Path $missingBundle 'openconnect\openconnect.exe')
+Assert-Throws { Assert-BundledToolsRunnable $missingBundle } '*wintun.dll*'
+
+# Exercise the generated-config gate with isolated JSON test events. The real
+# production builder / bundled executable matrix is exercised separately by Go.
+$script:configTestEvents = @()
+$script:configTestExit = 0
+$script:configTestArguments = @()
+$testSingBox = Join-Path $testDir 'sing-box-fixture.exe'
+Copy-Item -LiteralPath $commandHost -Destination $testSingBox
+function go {
+    param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
+    $script:configTestArguments = $Arguments
+    Assert-True ($env:ANYCONNECT_PACKAGED_SINGBOX -eq $testSingBox) 'Config gate must pass the exact bundled executable path.'
+    $global:LASTEXITCODE = $script:configTestExit
+    foreach ($event in $script:configTestEvents) { $event | ConvertTo-Json -Compress }
+}
+$configTestName = 'TestPackagedSingBoxAcceptsGeneratedConfigs'
+$configRuleTestName = 'TestPackagedSingBoxAcceptsRuleFileConfigs'
+$configCases = @($configTestName, $configRuleTestName)
+foreach ($base in @('domestic-direct', 'VPN-preferred', 'domestic-direct-full-tunnel', 'VPN-preferred-full-tunnel')) {
+    foreach ($suffix in @('', '-isp-dns', '-file-rule-set', '-isp-dns-file-rule-set')) { $configCases += $configTestName + '/' + $base + $suffix }
+    foreach ($suffix in @('', '-isp')) { $configCases += $configRuleTestName + '/' + $base + $suffix }
+}
+$script:configTestEvents = @($configCases | ForEach-Object { [pscustomobject]@{ Action = 'pass'; Test = $_ } })
+$allConfigPasses = $script:configTestEvents
+$originalConfigTool = [Environment]::GetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', 'Process')
+$originalLocation = (Get-Location).Path
+try {
+    $env:ANYCONNECT_PACKAGED_SINGBOX = 'preserve-config-test-sentinel'
+    Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox
+    Assert-True ($script:configTestArguments -contains '-json' -and $script:configTestArguments -contains '-count=1') 'Config tests must emit uncached structured results.'
+    Assert-True ($env:ANYCONNECT_PACKAGED_SINGBOX -eq 'preserve-config-test-sentinel') 'Successful config gate must restore environment.'
+    Assert-True ((Get-Location).Path -eq $originalLocation) 'Successful config gate must restore working directory.'
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath 'relative.exe' } '*existing absolute*'
+    $script:configTestEvents = @([pscustomobject]@{ Action = 'skip'; Test = $configTestName })
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox } '*did not pass*skip*'
+    $script:configTestEvents = @([pscustomobject]@{ Action = 'fail'; Test = $configTestName })
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox } '*did not pass*fail*'
+    $script:configTestEvents = @()
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox } '*Missing successful*'
+    $script:configTestEvents = @($allConfigPasses | Where-Object { $_.Test -ne ($configTestName + '/domestic-direct-isp-dns') })
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox } '*Missing successful*isp-dns*'
+    $script:configTestEvents = $allConfigPasses
+    $script:configTestExit = 23
+    Assert-Throws { Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox } '*validation failed*'
+    Assert-True ($env:ANYCONNECT_PACKAGED_SINGBOX -eq 'preserve-config-test-sentinel') 'Failing config gate must restore environment.'
+    Assert-True ((Get-Location).Path -eq $originalLocation) 'Failing config gate must restore working directory.'
+    $script:configTestExit = 0
+    [Environment]::SetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', $null, 'Process')
+    $script:configTestEvents = $allConfigPasses
+    Assert-GeneratedSingBoxConfigs -RepositoryRoot $root -SingBoxPath $testSingBox
+    Assert-True ($null -eq [Environment]::GetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', 'Process')) 'Config gate must restore an absent environment value.'
+} finally {
+    [Environment]::SetEnvironmentVariable('ANYCONNECT_PACKAGED_SINGBOX', $originalConfigTool, 'Process')
+}
 
 # Signature validation is isolated: no certificate creation, import or network calls.
 $script:commands = @()

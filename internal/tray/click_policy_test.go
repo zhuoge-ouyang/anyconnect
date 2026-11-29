@@ -52,28 +52,35 @@ func TestTrayStatusListenerReceivesStatusChanges(t *testing.T) {
 	if got.StatusText != "状态：TUN 分流已启用" || got.RouteCount != 42 {
 		t.Fatalf("listener status = %#v", got)
 	}
-	if got.CodexModeActive {
-		t.Fatalf("listener codex mode active = true by default")
-	}
 	if !got.SplitEnabled {
 		t.Fatalf("listener split enabled = false, want true")
 	}
-
-	tray.SetCodexModeActive(true)
-	if !got.CodexModeActive {
-		t.Fatalf("listener codex mode active = false after SetCodexModeActive(true)")
-	}
-
 }
 
-func TestModeActionVisibilityIsMutuallyExclusive(t *testing.T) {
-	showCodex, showRestore := modeActionVisibility(false)
-	if !showCodex || showRestore {
-		t.Fatalf("normal visibility = codex:%v restore:%v, want only codex", showCodex, showRestore)
+func TestTrayConnectionStateDoesNotDependOnDisplayText(t *testing.T) {
+	tr := New(Actions{}, false)
+	tr.SetConnectionState("recovering", "recovery", "network_lost", "等待网络恢复或取消连接")
+	tr.SetStatusFields("任意展示文案", 0, "")
+	got := tr.Snapshot()
+	if got.State != "recovering" || got.Phase != "recovery" || got.ErrorCode != "network_lost" {
+		t.Fatalf("explicit fields changed with display text: %+v", got)
 	}
-	showCodex, showRestore = modeActionVisibility(true)
-	if showCodex || !showRestore {
-		t.Fatalf("codex visibility = codex:%v restore:%v, want only restore", showCodex, showRestore)
+	tr.SetStatusTunActive()
+	got = tr.Snapshot()
+	if got.State != "connected" || got.ErrorCode != "" || got.ErrorAction != "" {
+		t.Fatalf("success retained failure: %+v", got)
+	}
+	tr.SetStatusStaticFallback(2)
+	if tr.Snapshot().State != "degraded" {
+		t.Fatal("partial routing result presented as healthy")
+	}
+	tr.SetStatusError("失败详情")
+	if tr.Snapshot().State != "error" {
+		t.Fatal("failure state missing")
+	}
+	tr.SetStatusIdle()
+	if tr.Snapshot().State != "idle" || tr.Snapshot().ErrorCode != "" {
+		t.Fatal("idle did not clear failure")
 	}
 }
 

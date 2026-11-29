@@ -5,32 +5,68 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/user/anyconnect-split/internal/config"
+	"github.com/user/anyconnect-split/internal/connectionerr"
 	"github.com/user/anyconnect-split/internal/monitor"
 )
 
-// killConflictingProcesses 杀掉可能冲突的 AnyConnect 进程
-// vpnui.exe 运行时会阻止 vpncli -s 建立新连接
-// 残留的 vpncli.exe 也会导致 "Connect not available" 错误
-func killConflictingProcesses() {
-	killConflictingProcessesContext(context.Background())
+type vpnCLIProcess struct {
+	cmd  *exec.Cmd
+	done chan struct{}
 }
 
-func killConflictingProcessesContext(ctx context.Context) {
-	for _, proc := range []string{"vpnui.exe", "vpncli.exe"} {
-		cmd := exec.Command("taskkill", "/F", "/IM", proc)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
-		if err := cmd.Run(); err == nil {
-			log.Printf("Killed conflicting process: %s", proc)
-		}
+var connectedCLIProcesses = struct {
+	sync.Mutex
+	byPath map[string]*vpnCLIProcess
+}{byPath: make(map[string]*vpnCLIProcess)}
+
+func sessionCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	// The operation context governs establishment only. An established CLI
+	// session belongs to Disconnect, so canceling a completed operation is safe.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	return cmd
+}
+
+func watchVPNCLIProcess(cmd *exec.Cmd) *vpnCLIProcess {
+	process := &vpnCLIProcess{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(process.done)
+	}()
+	return process
+}
+
+func (p *vpnCLIProcess) stop() {
+	_ = p.cmd.Process.Kill()
+	<-p.done
+}
+
+func retainVPNCLIProcess(cliPath string, process *vpnCLIProcess) {
+	key := strings.ToLower(filepath.Clean(cliPath))
+	connectedCLIProcesses.Lock()
+	previous := connectedCLIProcesses.byPath[key]
+	connectedCLIProcesses.byPath[key] = process
+	connectedCLIProcesses.Unlock()
+	if previous != nil && previous != process {
+		previous.stop()
 	}
-	// 等待进程完全退出
-	select {
-	case <-time.After(2 * time.Second):
-	case <-ctx.Done():
+}
+
+func stopRetainedVPNCLIProcess(cliPath string) {
+	key := strings.ToLower(filepath.Clean(cliPath))
+	connectedCLIProcesses.Lock()
+	process := connectedCLIProcesses.byPath[key]
+	delete(connectedCLIProcesses.byPath, key)
+	connectedCLIProcesses.Unlock()
+	if process != nil {
+		process.stop()
 	}
 }
 
@@ -45,44 +81,10 @@ func runHiddenWithContextTimeout(parent context.Context, timeout time.Duration, 
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	output, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
-		return output, fmt.Errorf("%s timed out", name)
+	if ctx.Err() != nil {
+		return output, fmt.Errorf("%s interrupted: %w", name, ctx.Err())
 	}
 	return output, err
-}
-
-func ensureAgentService() error {
-	return ensureAgentServiceContext(context.Background())
-}
-
-func ensureAgentServiceContext(ctx context.Context) error {
-	// 快速检查：服务已运行则立即返回（绝大多数正常场景走这里，<1秒）
-	if output, err := runHiddenWithContextTimeout(ctx, 3*time.Second, "sc", "query", "vpnagent"); err == nil {
-		if strings.Contains(strings.ToUpper(string(output)), "RUNNING") {
-			return nil
-		}
-	}
-
-	// 服务未运行，尝试启动
-	log.Println("vpnagent service not running, attempting to start...")
-	_, _ = runHiddenWithContextTimeout(ctx, 5*time.Second, "net", "start", "vpnagent")
-
-	// 轮询等待服务启动，最多15秒
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if output, err := runHiddenWithContextTimeout(ctx, 3*time.Second, "sc", "query", "vpnagent"); err == nil {
-			if strings.Contains(strings.ToUpper(string(output)), "RUNNING") {
-				log.Println("vpnagent service started successfully")
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("vpnagent service failed to start within 15 seconds")
 }
 
 func isVPNAdapterUp() bool {
@@ -90,25 +92,29 @@ func isVPNAdapterUp() bool {
 }
 
 func hasVPNNetworkEvidence() bool {
-	return monitor.HasActiveCiscoAdapter() || monitor.HasCiscoDefaultRoute()
+	return monitor.CiscoSessionEvidence()
 }
 
-// PrepareForNewConnection clears a previous Cisco UI/CLI session before this
-// app records the local gateway and starts its own VPN connection.
-func PrepareForNewConnection(cliPath string) {
-	PrepareForNewConnectionContext(context.Background(), cliPath)
-}
-
+// PrepareForNewConnectionContext clears a previous Cisco UI/CLI session before
+// this app records the local gateway and starts its own VPN connection.
 func PrepareForNewConnectionContext(ctx context.Context, cliPath string) {
-	if err := ensureAgentServiceContext(ctx); err != nil {
-		log.Printf("Warning: could not ensure vpnagent service: %v", err)
+	if cliPath == "" || ctx.Err() != nil {
+		return
 	}
-	if cliPath != "" {
-		if err := DisconnectContext(ctx, cliPath); err != nil {
-			log.Printf("Pre-connect disconnect ignored: %v", err)
-		}
+	resolved, err := config.ResolveVPNCLIPath(cliPath)
+	if err != nil {
+		log.Printf("Pre-connect Cisco client unavailable: %v", err)
+		return
 	}
-	killConflictingProcessesContext(ctx)
+	if err := ensureAgentServiceForPathContext(ctx, resolved); err != nil {
+		log.Printf("Warning: could not ensure Cisco VPN service: %v", err)
+	}
+	if err := DisconnectContext(ctx, resolved); err != nil {
+		log.Printf("Pre-connect disconnect ignored: %v", err)
+	}
+	if err := killConflictingProcessesContext(ctx, resolved); err != nil {
+		log.Printf("Pre-connect process cleanup failed: %v", err)
+	}
 }
 
 // statusCheckWithTimeout 在独立 goroutine 中运行状态检查，确保不会阻塞调用方
@@ -138,17 +144,26 @@ func Connect(cliPath, server, username, password string) error {
 // ConnectContext establishes a Cisco connection while honoring the caller's
 // deadline. The legacy Connect entry point intentionally keeps its old API.
 func ConnectContext(ctx context.Context, cliPath, server, username, password string) error {
-	if err := ensureAgentServiceContext(ctx); err != nil {
-		return fmt.Errorf("Cisco VPN 后台服务 vpnagent 未运行：%w", err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	// 先杀掉 vpnui.exe，避免 "Another AnyConnect application is running" 错误
-	killConflictingProcessesContext(ctx)
+	resolved, err := config.ResolveVPNCLIPath(cliPath)
+	if err != nil {
+		return connectionerr.Wrap("tools_missing", "preparing_tools", err)
+	}
+	cliPath = resolved
+	if err := ensureAgentServiceForPathContext(ctx, cliPath); err != nil {
+		return connectionerr.Wrap("cisco_service", "preparing_tools", fmt.Errorf("Cisco VPN 后台服务未运行：%w", err))
+	}
+	// 仅清理同一安装目录的 UI/CLI，避免另一个 Cisco 会话占用客户端。
+	if err := killConflictingProcessesContext(ctx, cliPath); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, cliPath, "-s")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	cmd := sessionCommand(ctx, cliPath, "-s")
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -156,13 +171,26 @@ func ConnectContext(ctx context.Context, cliPath, server, username, password str
 	}
 
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
 		return fmt.Errorf("failed to start vpncli: %w", err)
 	}
+	process := watchVPNCLIProcess(cmd)
+	established := false
+	defer func() {
+		if !established {
+			process.stop()
+		}
+	}()
 
 	// 发送连接命令
 	commands := fmt.Sprintf("connect %s\n%s\n%s\ny\n", server, username, password)
-	stdin.Write([]byte(commands))
-	stdin.Close()
+	if _, err := stdin.Write([]byte(commands)); err != nil {
+		_ = stdin.Close()
+		return fmt.Errorf("failed to send VPN connection input: %w", err)
+	}
+	if err := stdin.Close(); err != nil {
+		return fmt.Errorf("failed to close VPN connection input: %w", err)
+	}
 
 	// 不等待 cmd.Wait()，改为轮询 VPN 状态
 	// vpncli -s 连接成功后不会退出，会保持会话
@@ -187,9 +215,8 @@ func ConnectContext(ctx context.Context, cliPath, server, username, password str
 		default:
 		}
 		if time.Now().After(deadline) {
-			cmd.Process.Kill()
 			log.Println("VPN connection timed out after 90s")
-			return fmt.Errorf("VPN 连接超时（90秒），请检查网络或换个节点重试")
+			return connectionerr.Wrap("stage_timeout", "establishing_tunnel", fmt.Errorf("VPN 连接超时（90秒），请检查网络或换个节点重试"))
 		}
 
 		select {
@@ -206,7 +233,11 @@ func ConnectContext(ctx context.Context, cliPath, server, username, password str
 		if connected {
 			// 连接成功，让 vpncli -s 在后台继续运行
 			// 不要 Kill 它，否则 VPN 会断开
-			go cmd.Wait() // 在后台回收进程
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			retainVPNCLIProcess(cliPath, process)
+			established = true
 			return nil
 		}
 	}
@@ -220,8 +251,16 @@ func DisconnectContext(parent context.Context, cliPath string) error {
 	if cliPath == "" {
 		return nil
 	}
-	if err := ensureAgentServiceContext(parent); err != nil {
-		log.Printf("Warning: disconnect without running vpnagent service: %v", err)
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	resolved, err := config.ResolveVPNCLIPath(cliPath)
+	if err != nil {
+		return err
+	}
+	cliPath = resolved
+	if err := ensureAgentServiceForPathContext(parent, cliPath); err != nil {
+		log.Printf("Warning: disconnect without running Cisco VPN service: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
@@ -230,12 +269,18 @@ func DisconnectContext(parent context.Context, cliPath string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
-		killConflictingProcessesContext(parent)
-		return fmt.Errorf("disconnect timed out")
+		if cleanupErr := killConflictingProcessesContext(parent, cliPath); cleanupErr != nil {
+			log.Printf("Disconnect process cleanup failed: %v", cleanupErr)
+		}
+		return fmt.Errorf("disconnect timed out: %w", ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if err != nil {
 		return fmt.Errorf("disconnect failed: %s - %w", string(output), err)
 	}
+	stopRetainedVPNCLIProcess(cliPath)
 	return nil
 }
 
@@ -314,15 +359,25 @@ func statusWithOutput(cliPath string, timeout time.Duration) (bool, string, erro
 }
 
 func statusWithOutputContext(parent context.Context, cliPath string, timeout time.Duration) (bool, string, error) {
+	if err := parent.Err(); err != nil {
+		return false, "", err
+	}
+	resolved, err := config.ResolveVPNCLIPath(cliPath)
+	if err != nil {
+		return false, "", err
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, cliPath, "status")
+	cmd := exec.CommandContext(ctx, resolved, "status")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	output, err := cmd.CombinedOutput()
 	outStr := string(output)
 	if ctx.Err() == context.DeadlineExceeded {
-		return false, outStr, fmt.Errorf("status check timed out")
+		return false, outStr, fmt.Errorf("status check timed out: %w", ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return false, outStr, ctx.Err()
 	}
 	if err != nil {
 		return false, outStr, fmt.Errorf("status check failed: %w", err)

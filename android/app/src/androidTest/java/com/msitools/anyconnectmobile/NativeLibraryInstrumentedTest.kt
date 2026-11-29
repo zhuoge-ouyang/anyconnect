@@ -14,6 +14,7 @@ class NativeLibraryInstrumentedTest {
 
         val version = LibOpenConnect.getVersion()
 
-        assertTrue(version, version.contains("OpenConnect", ignoreCase = true))
+        // getVersion() returns the native package version, e.g. v9.12-unknown.
+        assertTrue(version, Regex("(?:OpenConnect\\s+)?v?\\d+\\.\\d+.*").matches(version))
     }
 }

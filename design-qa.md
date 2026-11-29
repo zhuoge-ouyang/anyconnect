@@ -101,3 +101,144 @@ Go 测试覆盖可信站点解析、无效站点/缺凭据在断开前拒绝、�
 final result: passed
 
 ---
+
+## 最新验收：进程网速 · 方案 1 · 2026-10-11
+
+### 视觉真值与对照
+
+用户选择本轮第一个展示的设计：`C:/Users/MSI/.codex/generated_images/01a129e9-2cc1-7591-ae2f-2464a06d8cba/exec-13c3e0dc-401c-42df-ac4d-b05846b8c96c.png`，1486×1058。沿用既有原生 WinForms 管理台及品牌图片，在「本机网络 · 当前联网网卡」右侧加入「进程网速」文字按钮；点击打开米白弹窗，列为进程、PID、上传速度、下载速度。
+
+- 原生弹窗客户区 560×415；管理台客户区 1008×716，默认显示缩放 100%。参考弹窗客户区裁取 `(280,257,1072,848)`，按实际宽度等比归一，再合成为同一张对照输入：[弹窗对比](artifacts/process-traffic-20261011/comparison-dialog.png)、[入口对比](artifacts/process-traffic-20261011/comparison-entry.png)。没有拉伸参考图或将系统标题栏当作应用内容仿画。
+- 最终隔离渲染证据目录：`artifacts/process-traffic-20261011/final/160939.375021500`。下载/上传排序、空状态、采集不可用，以及 100/125/150/200% 布局模拟均有截图。示例数据明确标注，不能视为实际当前网络速度。
+- 真实新宿主只读当前连接快照，命令目录另行隔离。使用真实界面点击入口、速度表头和关闭，保存 [下载降序](artifacts/process-traffic-20261011/final/live-download.jpg)、[上传降序](artifacts/process-traffic-20261011/final/live-upload.jpg)、[上传升序](artifacts/process-traffic-20261011/final/live-upload-ascending.jpg)。它们是不同采样间隔的实时数据，不能按截图跨时点比较同一进程速率。
+
+### 五项视觉检查与修复
+
+1. 字体：沿用 Microsoft YaHei UI、深绿标题及正文、青色活动表头。修正 DataGridView 样式字体被重复缩放的问题；200% 模拟中行高与字体一起保持可读。
+2. 布局：入口放在用户红圈位置，表格及关闭按钮采用所选方案的比例和留白。首轮弹窗偏大，已调整为 560×415；实机发现六位 PID 截断，PID 列加宽至 18%，七位 PID 宽度检查通过，最终实机六位 PID 完整显示。
+3. 色彩：米白背景、深绿文字、浅绿行选中状态及青色排序列/关闭按钮与产品一致；采集不完整用文字和琥珀色提示。
+4. 图片与图标：复用管理台森林石桥图片和现有窗口图标，没有新增素材依赖。排序方向采用 Windows 原生箭头，与参考的绘制箭头略有差异。
+5. 文案：保留「进程网速」及两列速率，加入准确的统计范围说明：本机 TCP/UDP，含回环与 VPN 封装，与右侧网卡总速率口径不同。权限错误与无流量有明确文案；不显示虚构的总计或当前进程数据。
+
+### 交互与验证边界
+
+默认下载降序；切换列从降序开始，同列再次点击切换升序。排序比较原始数值，跨 KB/s 与 MB/s 不按字符串比较；同名程序按 PID 分开。每秒刷新保留排序、选中进程及滚动位置，主动切换排序回顶部，避免自动刷新打断阅读。
+
+- 最终 `TestNativeWinFormsBehavior` 通过 303 项真实控件检查；此前宿主父进程退出与生产无脚本宿主检查通过。新的 PID 列宽调整后再次构建成功。
+- 双进程 TCP/UDP IPv4 真实双向采集通过；事件格式、实际时间差、首样本、计数清空、未知事件/权限错误另以隔离数据验证。见 `artifacts/process-traffic-reader-20261011/probe-final.txt` 与 `fixtures-final.txt`。
+- 正常关闭及进程退出清理通过；实际点击关闭后 `logman query -ets` 无 `SplitTunnel.ProcessTraffic` 遗留会话。独立预览未写入 VPN 命令，现有 Go/OpenConnect/sing-box 进程保持运行。
+- IPv6 回环实测遇到 TCP 权限拒绝及 UDP 接收超时，未修改本机网络策略。事件格式验证不等于完成 IPv6 实机网络验收。
+- 100/125/150/200% 为隔离布局模拟，未宣称真实多屏 DPI 切换通过；未执行完整安装向导或重新发布安装包。
+
+重新对比最终入口与弹窗，并检查真实采集状态后，未发现剩余 P0/P1/P2。P3：WinForms 的排序箭头、表格原生边线和字体光栅化与生成图存在轻微差异，属于保留现有原生控件的适配。
+
+final result: passed
+
+## 最新验收：中文进程备注与缓存 · 2026-10-11
+
+用户追加需求是在英文进程名旁显示中文备注，并缓存已完成的说明。本轮直接扩展已批准的原生方案 1：增加「备注」列、双击编辑及「编辑备注」按钮。弹窗客户区由 560×415 扩为 760×455，备注编辑窗为 520×310，保留原有米白、深绿与青色设计。
+
+### 视觉证据与五项检查
+
+- [同输入前后对照](artifacts/process-remarks-20261011/comparison-remarks.png)：两个真实 WinForms 客户区按 100% 原始尺寸合成为同一输入，未拉伸原窗口。两侧均为标明的示例数据，不是实时网络流量。
+- 最终原生渲染目录：`artifacts/process-remarks-20261011/final/234109.116280000`。包括 [新增备注列](artifacts/process-remarks-20261011/final/234109.116280000/process-traffic-download.png)、[身份分离与编辑后排序](artifacts/process-remarks-20261011/final/234109.116280000/process-traffic-remarks.png)、[备注编辑窗](artifacts/process-remarks-20261011/final/234109.116280000/process-remark-editor.png)、缓存损坏/保存失败，以及四档 DPI 模拟。
+- 字体：系统 Microsoft YaHei UI、11pt 表格文字，中文说明、进程名与数值可读。七位 PID 宽度在四档模拟下通过检查；较长备注用原生省略和完整提示，编辑窗显示完整内容。
+- 布局：五列表格保留速度排序表头、PID 和进程名；底部新增编辑按钮及缓存状态，不挤占现有关闭按钮。200% 工作区不足时可滚动访问，截图已滚动至关闭按钮，不将模拟称为真实多屏验收。
+- 颜色：活动速度表头浅绿/青色，中文备注沿用深绿正文；缓存错误显示琥珀色及文字，实际速率列表仍可读取。
+- 图片与图标：复用已有品牌和窗口图标，未新增素材或外部依赖。
+- 文案：说明备注保存到本机、下次复用；未知显示「待备注」，缺少进程身份禁用编辑。按程序名识别时明确标注范围；Python 仅说明为脚本运行程序。已核实本机 ChatGPT.exe 实际产品为 Codex，避免错误标注聊天软件。YunShu 结合公司/产品元数据与[官方产品说明](https://www.eaglecloud.com/)标注，不把其他公司的同名文件直接套用。
+
+### 交互、缓存及修复
+
+358 项原生控件检查通过，覆盖备注列、真实编辑窗保存/取消、编辑按钮及双击事件、中文备注落盘后重开复用、PID 变化、同名不同路径、排序及滚动。28 项独立缓存/本地元数据验证通过，证据为 `probe-yunshu.txt`；缓存包含程序身份和备注，不包含 PID 或流量。
+
+已修复两个审查发现的 P2：显式捕获 InvalidDataException，让损坏备注缓存不阻止网速窗口打开；编辑期间暂停列表刷新并安全恢复，缓存失效时显示保存失败，避免回调返回后空引用。坏 JSON、写入失败或外部修改保留原文件和原备注，不静默覆盖，也不显示未保存的编辑内容。
+
+真实预览窗口已显示本机中文说明，打开编辑框后确认了目标程序及原备注。后续自动输入遭遇前台窗口变动，用户随后用物理 Esc 停止 Computer Use；本轮停止了界面自动操作，不宣称完成这条实机键盘输入/保存路径。相关保存、取消和重开行为由原生控件测试覆盖；实际缓存文件另经写入后重新实例化读取验证。本机已核实的 VPN、分流及开发辅助进程说明已预填，来源不明的程序仍可手工备注。
+
+重新检查原生对照图、四档布局和错误状态后，没有已知剩余 P0/P1/P2。P3：较长备注在表格内省略，悬停或打开编辑窗可读完整文字；真实多屏 DPI 切换和被停止的实机键盘路径尚未验收。
+
+final result: passed
+
+---
+
+## 最新验收：连接进度弹窗 · 方案 2 · 2026-10-13
+
+本轮使用 Product Design 的 design-qa 技能对已选择的方案 2 与真实 WinForms 客户区进行同输入全图及局部对照。范围为连接进度界面及隔离控件行为，不包含生产 VPN 连接验收。
+
+### 首轮问题与修复要求
+
+- [P2] Windows 主题将原生 marquee 显示为绿色，与方案中的青色进度条不一致。已定位为主题忽略原生颜色消息；禁用这一控件的主题，并保留原生 marquee 动画及青色前景。初始截图保留在 `artifacts/login-progress-20261012/native/235003.734104200/connection-progress-connecting.png`。
+- [P2] 同尺寸对照显示品牌标题字号明显大于参考，压缩了品牌图标旁的留白。将品牌字号由 21pt 调整为 18pt，并重新捕获相同连接 VPN / 已等待 18 秒状态。
+- [P2] 关闭分流时仍称第三步为「启用分流」会误述实际操作。这是设计稿未覆盖的状态，新增可选 `split_enabled`：false 显示「完成连接」，主标题采用后端的「正在完成连接」；字段缺省保留启用分流语义。取消、错误与四档 DPI 状态同样需复核。
+
+首轮 result: blocked，以上问题修复并再次读取合成对照后才可通过。
+
+### 视觉真值与归一方式
+
+- 选定稿：`C:/Users/MSI/.codex/generated_images/01a129e9-2cc1-7591-ae2f-2464a06d8cba/exec-dcd5fca3-a656-408e-b6d0-545e54f3639e.png`。直接打开源文件；Pillow 读取的实际尺寸为 1488×1057。
+- 稿中弹窗裁取 `(314,343,1177,901)`，原区域 863×558；按宽度等比缩至 580×375，居中放入 580×380 米白画布。实现为 100% / 96 DPI 的真实 WinForms 客户区 580×380。没有分别拉伸宽高，没有仿画系统标题栏，也没有将背景管理台或灰色遮罩当作弹窗内容。
+- 对照采用连接 VPN、深圳节点、已等待 18 秒的同一阶段与冻结测试时钟；测试内容明确含「隔离界面示例」。参考只有一行等待说明，实现将计时单列，便于错误状态替换提示。动态 marquee 的动画相位不同，不能把色块所在位置作为进度百分比比较。
+- 已读取同输入的 [首轮绿色进度条对照](artifacts/login-progress-20261012/comparison-progress-before-color.png)、[品牌字号修正前对照](artifacts/login-progress-20261012/comparison-progress-before-type.png)，以及修正后的 [完整弹窗对照](artifacts/login-progress-20261012/comparison-progress-full.png)、[品牌、步骤与标题局部](artifacts/login-progress-20261012/comparison-progress-type.png)、[进度、说明与操作局部](artifacts/login-progress-20261012/comparison-progress-actions.png)。[归一记录](artifacts/login-progress-20261012/comparison-progress-metadata.json)保留源与实现路径及尺寸。
+- 裁剪、归一和合成仅用于 QA 证据；没有加入产品素材目录或替换现有品牌素材。
+
+### 修复后的五项视觉检查
+
+1. 字体：采用 Microsoft YaHei UI，品牌调整为 18pt，主标题 25pt，阶段及正文 10pt，副标题和计时 9pt。品牌旁留白恢复，主标题、线路与说明层级清楚。Windows 字体光栅化和主标题字重与生成稿略有差异，未宣称逐像素复制。
+2. 布局：保留上方品牌、横向三步、居中标题与线路、青色进度、底部日志和取消动作。等待时间单列使提示更清楚；100/125/150% 图中内容完整无重叠。200% 配合 1366×728 小工作区时遵循既有 Surface 滚动规则；截图滚动至底部动作，顶部品牌暂时离开视口，所有关键控件分别经过可滚动访问检查，不能称为全窗口同时无裁剪。
+3. 颜色：米白主体、深绿标题、青色步骤及进度、浅蓝待执行连接线、琥珀色错误提示与既有产品保持一致。主题绿色问题已修正；错误有文字说明，取消后明确显示「正在取消连接…」且禁用动作。
+4. 图片质量：复用真实 `app-brand.png`，保持比例，四档模拟中均可识别石桥与树林。阶段使用父任务已授权的原生编号控件；日志使用文字按钮，没有新增伪图标或图片依赖。系统 X 位于真实窗口标题栏中，由原生关闭事件处理，不在客户区重复绘制。
+5. 文案：阶段、线路、细节与时间来自共享状态；不显示虚构百分比。未开启分流时第三步为「完成连接」，不会声称启用分流。取消等待清理完成再关闭，日志与状态读写失败有可见提示及完整悬停文本。测试标记只存在于隔离 fixture，不能视为生产操作文案。
+
+### 最终状态证据与验证边界
+
+最终原生截图目录：`artifacts/login-progress-20261012/qa-final/000610.938865700`。
+
+- 三阶段：[准备连接](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-preparing.png)、[连接 VPN](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-connecting.png)、[启用分流](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-split.png)；另有 [未开启分流](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-without-split.png)。
+- 额外状态：[取消等待](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-cancelling.png)、[坏状态文件](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-state-error.png)、[操作/读取失败](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-operation-error.png)。
+- 缩放模拟：[100%](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-dpi-100.png) 580×380、[125%](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-dpi-125.png) 725×475、[150%](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-dpi-150.png) 870×570、[200%](artifacts/login-progress-20261012/qa-final/000610.938865700/connection-progress-dpi-200.png) 1143×682（小工作区限制后的客户区）。这是字体与控件几何共同缩放的隔离模拟，未更改桌面 DPI。
+- `go test ./internal/ui -run '^TestNativeWinFormsBehavior$' -count=1 -v` 通过，含进度窗验证的 443 项原生 WinForms 检查全部通过（21.92 秒）。验证真实控件取消、X / Escape 单次请求并保留窗口、后端 finished 关闭且不取消、字段缺省、禁用分流及非法布尔类型明确失败、计时跨阶段、错误显示/恢复和四档小屏可访问性。日志按钮通过注入委托验证实际指定目录参数，没有在测试中启动生产日志或 VPN。
+- 截图使用 PrintWindow 捕获测试创建的窗口客户区，未抓取其他应用。既有套件包含只读网卡累计计数；本轮没有运行真实主程序、连接 VPN、修改路由或生产 bin。完整生产连接、现场失败清理、多屏 DPI 切换和安装流程仍未实机验收。
+
+### 最终结论
+
+再次读取完整及局部对照、所有阶段、取消/错误和四档模拟后，三个 P2 均已修正，没有已知剩余 P0/P1/P2。P3：原生矩形 marquee、编号步骤、系统标题栏与字体栅格化保留 Windows 控件特征；生成稿中的渐变色块、绘制勾选与文件夹图标按已授权的原生控件方案适配。界面的信息层级、配色、品牌和动作清楚，达到本轮原生实现的视觉验收要求。
+
+final result: passed
+
+---
+
+## 最新验收：确定进度、实际活动与安装完成自关 · 2026-10-13
+
+用户追加要求：进度条改为确定式进度，原等待秒数改为实际活动说明；安装成功后启动程序并自动关闭安装窗。本轮沿用已批准方案 2，不重生成设计稿。旧版的 marquee 与计时仅作为历史证据，以下确定式版本是本轮交付行为。
+
+### 同输入对照与意图
+
+- 视觉基准仍为方案 2 的源图，实际 1488×1057；弹窗区域 `(314,343,1177,901)` 为 863×558，按宽度等比归一为 580×375，居中置于 580×380 米白画布。真实新旧窗口均捕获 100% / 96 DPI 的 580×380 客户区，不拉伸原生窗口。
+- 旧版来自 `artifacts/login-progress-20261012/qa-final/001327.396177500/connection-progress-connecting.png`；本轮新图来自 `artifacts/progress-details-20261013/native/020051.256786700/connection-progress-connecting.png`。两者均为深圳节点与连接 VPN 阶段；新版是标明的隔离 55% / TLS 活动示例，旧版的 18 秒不与进度值作数值比较。
+- 已在同一输入中读取 [原生新旧全图](artifacts/progress-details-20261013/comparison-activity-before-after.png)、[设计稿与新版全图](artifacts/progress-details-20261013/comparison-design-activity.png)、[品牌/步骤/标题局部](artifacts/progress-details-20261013/comparison-activity-type.png)、[进度/活动/操作局部](artifacts/progress-details-20261013/comparison-activity-actions.png)。[元数据](artifacts/progress-details-20261013/comparison-metadata.json)记录源、裁剪、密度、前后路径及本轮意图。
+- 生成稿中的渐变动画和等待秒数按用户新要求替换为确定进度和实际活动；这属于已授权行为变化，不将其记录为设计偏差。裁剪和合成只用于 QA，没有新增产品素材。
+
+### 五项检查与状态
+
+1. 字体：沿用 Microsoft YaHei UI，品牌 18pt、主标题 25pt、动作说明 10pt、活动文本 9pt。两个说明层级清楚，实际活动完整存储；长文本在原生标签中省略，悬停可读全文，未挤压日志与取消动作。
+2. 布局：客户区、品牌、横向三步、线路、分隔线及底部动作与前一轮一致。移除等待秒数与独立计时器，不新增复杂面板；原计时行由 activity 使用。四档模拟没有内容重叠，200% 小工作区继续以滚动访问全部关键控件，截图滚至底部。
+3. 颜色：确定式原生 Continuous 进度条保持青色填充与浅蓝背景，填充比例直接读取 progress；不再循环动画或按时间自动增长。错误使用琥珀色文字，并保留上一次有效进度；不会将非法状态替换为估算值。
+4. 图片质量：保留既有石桥品牌图片及编号步骤，无新图片、伪图标或依赖。新旧全图中品牌比例和质量一致；系统标题栏继续由 Windows 处理。
+5. 文案：detail 为短动作标题，activity 展示具体组件活动，如 TLS 建连、TUN/路由配置和取消清理；不再显示「已等待 N 秒」。未启用分流仍显示「完成连接」。取消请求发送后先显示已发送提示，后续读取真实清理活动；finished 关闭行为不变。
+
+读取了 [准备](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-preparing.png)、[连接](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-connecting.png)、[分流](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-split.png)、[不启用分流](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-without-split.png)、[取消清理](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-cancelling.png)、[非法进度](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-invalid-progress.png)、[缺失活动](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-missing-activity.png)、[长活动文本](artifacts/progress-details-20261013/native/020051.256786700/connection-progress-long-activity.png)。长文本没有溢出，错误清楚可读，取消后的真实清理活动与禁用动作并存。
+
+四档截图均已读取：100% 580×380、125% 725×475、150% 870×570、200% 1143×682；路径为本轮证据目录中的 `connection-progress-dpi-100/125/150/200.png`。200% 的上方品牌在底部截图中离开视口，各关键控件逐个滚动可达；这是小屏缩放模拟，不宣称真实多显示器切换通过。
+
+### 安装行为与验证边界
+
+476 项原生 WinForms 检查通过：`go test ./internal/ui -run '^TestNativeWinFormsBehavior$' -count=1 -v`，最终取消回归验证 23.64 秒。进度新增验证覆盖 0/100 边界、缺失/越界/错误类型、活动缺失/空值/错误类型、无需 started_at、长活动全文提示，以及现有取消、完成、错误恢复、分流语义和 DPI 行为。取消后重复读取旧活动不会覆盖取消提示，新的清理活动仍正常更新；最终证据保存在 `artifacts/progress-details-20261013/cancel-regression/020959.509322800`。
+
+安装验证调用真实 InstallerForm.Install 路径，但所有命令、程序启动和错误提示均注入替身：验证五步命令顺序及目录、正确启动路径/工作目录、成功无需额外确认并自关、启动失败留窗可重试、首步门闩期间禁用动作且拒绝关闭/重复安装，以及命令非零退出时停止后续步骤。测试确认未创建目标安装目录。已读取 [安装工作中](artifacts/progress-details-20261013/native/020051.256786700/installer-working.png) 与 [启动失败留窗](artifacts/progress-details-20261013/native/020051.256786700/installer-launch-error.png)；成功状态以实际窗口关闭断言验收，没有伪造已关闭窗口的完成截图。
+
+证据来自测试创建窗口的 PrintWindow 客户区。未执行真实安装、注册表写入、生产程序启动、VPN 连接、路由修改或生产 bin 覆盖；后端真实组件的联网过程和安装包现场行为由主任务另行验收，不能把这些隔离控件检查等同生产流程实测。
+
+本轮对照未发现新的 P0/P1/P2；所见变化均对应用户追加要求。P3 保留原生字体栅格化、编号控件和系统标题栏差异；长活动文本在标签内省略但可悬停读全文。
+
+final result: passed

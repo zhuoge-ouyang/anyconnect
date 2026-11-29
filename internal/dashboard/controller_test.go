@@ -4,6 +4,23 @@ import (
 	"testing"
 )
 
+func TestMaintenanceCommandsDispatchWithoutConnectionActions(t *testing.T) {
+	store := NewStore(t.TempDir())
+	var synced, diagnosed bool
+	controller := NewController(store, Actions{OnSyncProfiles: func() { synced = true }, OnDiagnostics: func() { diagnosed = true }, OnDisconnect: func() { t.Fatal("read-only maintenance disconnected VPN") }})
+	for _, action := range []Action{ActionSyncProfiles, ActionDiagnostics} {
+		if err := store.WriteCommand(Command{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := controller.ProcessPendingCommands(); err != nil {
+		t.Fatal(err)
+	}
+	if !synced || !diagnosed {
+		t.Fatal("maintenance action was ignored")
+	}
+}
+
 func TestControllerDispatchesPendingCommands(t *testing.T) {
 	store := NewStore(t.TempDir())
 	var disconnected, reconnected, viewedLog bool
@@ -80,6 +97,24 @@ func TestControllerDispatchesForeignWhitelistCommands(t *testing.T) {
 	}
 }
 
+func TestControllerDispatchesReviewedWebsiteGroup(t *testing.T) {
+	store := NewStore(t.TempDir())
+	got := ""
+	controller := NewController(store, Actions{OnAddForeignSite: func(value string) { got = value }})
+	if err := store.WriteCommand(Command{Action: ActionAddForeignSite, Value: strPtr("www.pinterest.com")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteCommand(Command{Action: ActionAddForeignSite, Value: strPtr("pinterest.com.evil.example")}); err == nil {
+		t.Fatal("accepted unknown website group")
+	}
+	if err := controller.ProcessPendingCommands(); err != nil {
+		t.Fatal(err)
+	}
+	if got != "www.pinterest.com" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestControllerDispatchesSplitModeCommand(t *testing.T) {
 	store := NewStore(t.TempDir())
 	gotMode := ""
@@ -99,6 +134,40 @@ func TestControllerDispatchesSplitModeCommand(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestDomesticWhitelistCommandsAndRemovedIPDatabaseAction(t *testing.T) {
+	store := NewStore(t.TempDir())
+	got := make(map[Action]string)
+	c := NewController(store, Actions{
+		OnAddDomesticDomain:    func(v string) { got[ActionAddDomesticDomain] = v },
+		OnAddDomesticCIDR:      func(v string) { got[ActionAddDomesticCIDR] = v },
+		OnRemoveDomesticDomain: func(v string) { got[ActionRemoveDomesticDomain] = v },
+		OnRemoveDomesticCIDR:   func(v string) { got[ActionRemoveDomesticCIDR] = v },
+	})
+	values := map[Action]string{
+		ActionAddDomesticDomain:    "example.cn",
+		ActionAddDomesticCIDR:      "198.51.100.0/24",
+		ActionRemoveDomesticDomain: "example.cn",
+		ActionRemoveDomesticCIDR:   "198.51.100.0/24",
+	}
+	for _, action := range []Action{ActionAddDomesticDomain, ActionAddDomesticCIDR, ActionRemoveDomesticDomain, ActionRemoveDomesticCIDR} {
+		if err := store.WriteCommand(Command{Action: action, Value: strPtr(values[action])}); err != nil {
+			t.Fatal(err)
+		}
+		if err := (Command{Action: action, Value: strPtr(" ")}).Validate(); err == nil {
+			t.Fatalf("empty %s accepted", action)
+		}
+	}
+	if err := c.ProcessPendingCommands(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("domestic commands lost: %v", got)
+	}
+	if err := (Command{Action: Action("update_ipdb")}).Validate(); err == nil {
+		t.Fatal("retired IP database command accepted")
+	}
+}
 
 func TestControllerSelectSite(t *testing.T) {
 	store := NewStore(t.TempDir())

@@ -14,3 +14,5 @@ artifacts/*.json
 artifacts/*.log
 artifacts/*.xml
 dist/backups/
+# 本机 Go 编译缓存
+/.tmp/gocache/

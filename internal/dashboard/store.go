@@ -16,59 +16,79 @@ import (
 type Action string
 
 const (
-	ActionDisconnect          Action = "disconnect"
-	ActionReconnect           Action = "reconnect"
-	ActionSelectSite          Action = "select_site"
-	ActionCodexMode           Action = "codex_mode"
-	ActionRestoreNormal       Action = "restore_normal"
-	ActionSetSplitMode        Action = "set_split_mode"
-	ActionUpdateIPDB          Action = "update_ipdb"
-	ActionAddForeignDomain    Action = "add_foreign_domain"
-	ActionAddForeignCIDR      Action = "add_foreign_cidr"
-	ActionRemoveForeignDomain Action = "remove_foreign_domain"
-	ActionRemoveForeignCIDR   Action = "remove_foreign_cidr"
-	ActionSmartContinue       Action = "smart_select_continue"
-	ActionSmartCancel         Action = "smart_select_cancel"
-	ActionSmartAccept         Action = "smart_select_accept"
-	ActionSmartRestore        Action = "smart_select_restore"
-	ActionViewLog             Action = "view_log"
-	ActionToggleAutoStart     Action = "toggle_autostart"
-	ActionContactAuthor       Action = "contact_author"
-	ActionQuit                Action = "quit"
+	ActionDisconnect           Action = "disconnect"
+	ActionReconnect            Action = "reconnect"
+	ActionSelectSite           Action = "select_site"
+	ActionMeasureSites         Action = "measure_sites"
+	ActionSetSplitMode         Action = "set_split_mode"
+	ActionAddForeignDomain     Action = "add_foreign_domain"
+	ActionAddForeignSite       Action = "add_foreign_site"
+	ActionAddForeignCIDR       Action = "add_foreign_cidr"
+	ActionRemoveForeignDomain  Action = "remove_foreign_domain"
+	ActionRemoveForeignCIDR    Action = "remove_foreign_cidr"
+	ActionAddDomesticDomain    Action = "add_domestic_domain"
+	ActionAddDomesticCIDR      Action = "add_domestic_cidr"
+	ActionRemoveDomesticDomain Action = "remove_domestic_domain"
+	ActionRemoveDomesticCIDR   Action = "remove_domestic_cidr"
+	ActionViewLog              Action = "view_log"
+	ActionSyncProfiles         Action = "sync_profiles"
+	ActionDiagnostics          Action = "diagnostics"
+	ActionToggleAutoStart      Action = "toggle_autostart"
+	ActionContactAuthor        Action = "contact_author"
+	ActionQuit                 Action = "quit"
 )
 
+type SiteDetail struct {
+	Name           string   `json:"name"`
+	SameEntryNames []string `json:"same_entry_names"`
+	// LatencyMS 是最近一次实测的连接延迟（毫秒）；0 表示还没测过。
+	LatencyMS int64 `json:"latency_ms,omitempty"`
+	// LatencyMeasuredAt 是最近一次测量的时间，界面据此提示数据新旧。
+	LatencyMeasuredAt time.Time `json:"latency_measured_at,omitempty"`
+	// LatencyUnreachable 表示最近一次测速没有连上该节点的服务器。
+	LatencyUnreachable bool `json:"latency_unreachable,omitempty"`
+}
+
 type Snapshot struct {
-	Sites               []string  `json:"sites"`
-	ConnectionBusy      bool      `json:"connection_busy"`
-	StatusText          string    `json:"status_text"`
-	CurrentSite         string    `json:"current_site"`
-	SplitTunnelEnabled  bool      `json:"split_tunnel_enabled"`
-	SplitMode           string    `json:"split_mode"`
-	AutoStartEnabled    bool      `json:"auto_start_enabled"`
-	Backend             string    `json:"backend"`
-	RouteCount          int       `json:"route_count"`
-	CodexModeActive     bool      `json:"codex_mode_active"`
-	LastIPDBUpdate      time.Time `json:"last_ipdb_update"`
-	OriginalGateway     string    `json:"original_gateway"`
-	OriginalInterface   int       `json:"original_interface"`
-	OriginalIPv6Gateway string    `json:"original_ipv6_gateway"`
-	OriginalIPv6IfIndex int       `json:"original_ipv6_interface_index"`
-	IPv6SplitEnabled    bool      `json:"ipv6_split_enabled"`
-	LastError           string    `json:"last_error"`
-	ForeignDomains      []string  `json:"foreign_domains"`
-	ForeignCIDRs        []string  `json:"foreign_cidrs"`
-	SmartState          string    `json:"smart_state"`
-	SmartMessage        string    `json:"smart_message"`
-	SmartResultID       string    `json:"smart_result_id"`
-	SmartCandidate      string    `json:"smart_candidate"`
-	SmartAttempts       int       `json:"smart_attempts"`
-	SmartSuccesses      int       `json:"smart_successes"`
-	SmartMedianMS       int64     `json:"smart_median_ms"`
-	SmartSlowestMS      int64     `json:"smart_slowest_ms"`
-	SmartExitIP         string    `json:"smart_exit_ip"`
-	SmartExitRegion     string    `json:"smart_exit_region"`
-	SmartDeadline       time.Time `json:"smart_deadline"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	Sites               []string     `json:"sites"`
+	SiteDetails         []SiteDetail `json:"site_details"`
+	State               string       `json:"state"`
+	Phase               string       `json:"phase"`
+	ErrorCode           string       `json:"error_code"`
+	ErrorAction         string       `json:"error_action"`
+	ConnectionBusy      bool         `json:"connection_busy"`
+	CanDisconnect       bool         `json:"can_disconnect"`
+	StatusText          string       `json:"status_text"`
+	CurrentSite         string       `json:"current_site"`
+	ConnectedAt         time.Time    `json:"connected_at"`
+	SplitTunnelEnabled  bool         `json:"split_tunnel_enabled"`
+	SplitMode           string       `json:"split_mode"`
+	AutoStartEnabled    bool         `json:"auto_start_enabled"`
+	Backend             string       `json:"backend"`
+	RouteCount          int          `json:"route_count"`
+	OriginalGateway     string       `json:"original_gateway"`
+	OriginalInterface   int          `json:"original_interface"`
+	OriginalIPv6Gateway string       `json:"original_ipv6_gateway"`
+	OriginalIPv6IfIndex int          `json:"original_ipv6_interface_index"`
+	IPv6SplitEnabled    bool         `json:"ipv6_split_enabled"`
+	LastError           string       `json:"last_error"`
+	NetworkHealth       string       `json:"network_health"`
+	MaintenanceBusy     bool         `json:"maintenance_busy"`
+	MaintenanceMessage  string       `json:"maintenance_message"`
+	ForeignDomains      []string     `json:"foreign_domains"`
+	ForeignCIDRs        []string     `json:"foreign_cidrs"`
+	DomesticDomains     []string     `json:"domestic_domains"`
+	DomesticCIDRs       []string     `json:"domestic_cidrs"`
+	// OpenRulesRequest 是托盘“添加分流规则…”发出的一次性请求编号。管理台看到
+	// 新编号、且请求时间足够新时打开规则窗口；旧请求只记录编号，不会重复弹窗。
+	OpenRulesRequest   string    `json:"open_rules_request,omitempty"`
+	OpenRulesRequestAt time.Time `json:"open_rules_request_at,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
+
+	WebsiteGroups     []config.WebsiteGroup `json:"website_groups"`
+	WhitelistStatus   string                `json:"whitelist_status"`
+	WhitelistMessage  string                `json:"whitelist_message"`
+	WhitelistRevision uint64                `json:"whitelist_revision"`
 }
 
 type Command struct {
@@ -179,9 +199,8 @@ func (s *Store) ConsumeCommands() ([]Command, error) {
 
 func (c Command) Validate() error {
 	switch c.Action {
-	case ActionDisconnect, ActionReconnect, ActionCodexMode, ActionRestoreNormal,
-		ActionSmartContinue, ActionSmartCancel, ActionSmartAccept, ActionSmartRestore,
-		ActionUpdateIPDB, ActionViewLog, ActionContactAuthor, ActionQuit:
+	case ActionDisconnect, ActionReconnect, ActionMeasureSites,
+		ActionViewLog, ActionSyncProfiles, ActionDiagnostics, ActionContactAuthor, ActionQuit:
 		return nil
 	case ActionToggleAutoStart:
 		if c.Enabled == nil {
@@ -196,7 +215,20 @@ func (c Command) Validate() error {
 			return fmt.Errorf("%s command has unsupported value %q", c.Action, *c.Value)
 		}
 		return nil
-	case ActionSelectSite, ActionAddForeignDomain, ActionAddForeignCIDR, ActionRemoveForeignDomain, ActionRemoveForeignCIDR:
+	case ActionAddForeignSite:
+		if c.Value == nil {
+			return fmt.Errorf("%s command requires value", c.Action)
+		}
+		if _, ok := config.FindWebsiteGroup(*c.Value); !ok {
+			return fmt.Errorf("unsupported website group")
+		}
+		return nil
+	case ActionAddForeignDomain, ActionAddDomesticDomain:
+		return c.validateRuleValue(config.RuleDomain)
+	case ActionAddForeignCIDR, ActionAddDomesticCIDR:
+		return c.validateRuleValue(config.RuleCIDR)
+	case ActionSelectSite, ActionRemoveForeignDomain, ActionRemoveForeignCIDR, ActionRemoveDomesticDomain, ActionRemoveDomesticCIDR:
+		// 删除只要求非空：名单里可能有旧版本写入、现在已不合法的条目，仍要能删掉。
 		if c.Value == nil || strings.TrimSpace(*c.Value) == "" {
 			return fmt.Errorf("%s command requires value", c.Action)
 		}
@@ -204,4 +236,20 @@ func (c Command) Validate() error {
 	default:
 		return fmt.Errorf("unknown dashboard action: %s", c.Action)
 	}
+}
+
+// validateRuleValue 要求添加命令的值和命令类型一致：域名命令不能带 IP，
+// IP/CIDR 命令不能带域名。
+func (c Command) validateRuleValue(want config.RuleKind) error {
+	if c.Value == nil {
+		return fmt.Errorf("%s command requires value", c.Action)
+	}
+	kind, _, err := config.ParseRuleTarget(*c.Value)
+	if err != nil {
+		return fmt.Errorf("%s command has invalid value: %w", c.Action, err)
+	}
+	if kind != want {
+		return fmt.Errorf("%s command value has the wrong rule type", c.Action)
+	}
+	return nil
 }
