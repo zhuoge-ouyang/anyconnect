@@ -63,6 +63,18 @@ func TestDefaultForeignDomainsFollowGroups(t *testing.T) {
 	}
 }
 
+// 摊平时无效域名会被悄悄丢掉，所以分组里写的每一项都必须已经是合法的规范形式，
+// 写错一个字母要在这里失败，而不是在用户那边“加了却不生效”。
+func TestBuiltInForeignDomainsAreCanonical(t *testing.T) {
+	for _, group := range builtInForeignDomainGroups {
+		for _, domain := range group.Domains {
+			if got := NormalizeDomain(domain); got != domain {
+				t.Errorf("%s 组的 %q 规范化后是 %q", group.Name, domain, got)
+			}
+		}
+	}
+}
+
 func equalStringSets(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

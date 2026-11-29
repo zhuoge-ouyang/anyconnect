@@ -302,34 +302,27 @@ var builtInDomesticDomainGroups = []DomainGroup{
 // builtInForeignDomainGroups 是国内直连模式下默认走 VPN 的国外白名单，按用途分组。
 // 它是这份名单唯一的数据源：configs/config.dist.yaml 里的那段由
 // RenderDistListsTemplate 生成，改名单只改这里。
+//
+// 2026-11-29 按本人要求整份重建，只保留这几类：Gemini、OpenAI/Codex、Claude、
+// Gmail、Google、YouTube、Pornhub、X/Twitter、GitHub、GitLab、Z-Library。
+// 每组先写主域名（TUN 后端按后缀匹配，子域自动覆盖），再写常用子域：Cisco
+// 静态后端只把列出的具体域名解析成 IP 路由，不会自动覆盖子域。
+// OpenAI / Claude 的子域取自官方公布的放行清单（help.openai.com 文章 9247338、
+// code.claude.com/docs/en/network-config），纯遥测上报域名没有收。
 var builtInForeignDomainGroups = []DomainGroup{
-	{
-		Key:  "video",
-		Name: "视频",
-		Domains: []string{
-			"pornhub.com",
-			"youtube.com",
-			"ytimg.com",
-		},
-	},
-	{
-		Key:  "google",
-		Name: "Google",
-		Domains: []string{
-			"google.com",
-			"googleapis.com",
-			"googlevideo.com",
-			"gstatic.com",
-			"ggpht.com",
-		},
-	},
 	{
 		Key:  "gemini",
 		Name: "Gemini",
 		Domains: []string{
 			"gemini.google.com",
+			"gemini.google",
 			"aistudio.google.com",
 			"generativelanguage.googleapis.com",
+			"cloudcode-pa.googleapis.com",
+			"ai.google.dev",
+			"geminicli.com",
+			"deepmind.google",
+			"deepmind.com",
 		},
 	},
 	{
@@ -338,14 +331,27 @@ var builtInForeignDomainGroups = []DomainGroup{
 		Domains: []string{
 			"openai.com",
 			"chatgpt.com",
-			"api.openai.com",
-			"auth.openai.com",
-			"platform.openai.com",
-			"cdn.openai.com",
-			"files.oaiusercontent.com",
 			"chat.com",
 			"oaistatic.com",
 			"oaiusercontent.com",
+			"oaistatsig.com",
+			"openaimerge.com",
+			"sora.com",
+			"api.openai.com",
+			"auth.openai.com",
+			"auth0.openai.com",
+			"platform.openai.com",
+			"cdn.openai.com",
+			"cdn.platform.openai.com",
+			"chat.openai.com",
+			"ws.chatgpt.com",
+			"cdn.oaistatic.com",
+			"files.oaiusercontent.com",
+			// 登录与人机验证：放进同一条线路，避免登录时出口地区前后不一致。
+			"workos.com",
+			"workoscdn.com",
+			"workos.imgix.net",
+			"challenges.cloudflare.com",
 		},
 	},
 	{
@@ -354,18 +360,111 @@ var builtInForeignDomainGroups = []DomainGroup{
 		Domains: []string{
 			"anthropic.com",
 			"claude.ai",
+			"claude.com",
+			"claudeusercontent.com",
+			"claudemcpcontent.com",
 			"api.anthropic.com",
+			"mcp-proxy.anthropic.com",
+			"assets-proxy.anthropic.com",
+			"platform.claude.com",
+			"code.claude.com",
+			"sso.claude.com",
+			"downloads.claude.ai",
+			"bridge.claudeusercontent.com",
+		},
+	},
+	{
+		Key:  "gmail",
+		Name: "Gmail",
+		Domains: []string{
+			"gmail.com",
+			"googlemail.com",
+			"mail.google.com",
+			"inbox.google.com",
+		},
+	},
+	{
+		Key:  "google",
+		Name: "Google",
+		Domains: []string{
+			"google.com",
+			"google.com.hk",
+			"googleapis.com",
+			"gstatic.com",
+			"ggpht.com",
+			"googleusercontent.com",
+			"gvt1.com",
+			"gvt2.com",
+			"withgoogle.com",
+			"recaptcha.net",
+			"goo.gl",
+			"g.co",
+			"www.google.com",
+			"accounts.google.com",
+			"www.gstatic.com",
+			"fonts.googleapis.com",
+			"fonts.gstatic.com",
+			"lh3.googleusercontent.com",
+		},
+	},
+	{
+		Key:  "youtube",
+		Name: "YouTube",
+		Domains: []string{
+			"youtube.com",
+			"youtu.be",
+			"ytimg.com",
+			"googlevideo.com",
+			"youtube-nocookie.com",
+			"www.youtube.com",
+			"m.youtube.com",
+			"i.ytimg.com",
+			"yt3.ggpht.com",
+		},
+	},
+	{
+		Key:  "pornhub",
+		Name: "Pornhub",
+		Domains: []string{
+			"pornhub.com",
+			"phncdn.com",
+			"www.pornhub.com",
+			"ei.phncdn.com",
+			"di.phncdn.com",
+		},
+	},
+	{
+		Key:  "x",
+		Name: "X / Twitter",
+		Domains: []string{
+			"x.com",
+			"twitter.com",
+			"twimg.com",
+			"t.co",
+			"api.x.com",
+			"api.twitter.com",
+			"pbs.twimg.com",
+			"abs.twimg.com",
+			"video.twimg.com",
 		},
 	},
 	{
 		Key:  "github",
-		Name: "GitHub / Copilot",
+		Name: "GitHub",
 		Domains: []string{
 			"github.com",
 			"githubusercontent.com",
 			"githubassets.com",
+			"github.io",
+			"ghcr.io",
 			"githubcopilot.com",
-			"copilot.microsoft.com",
+			"api.github.com",
+			"codeload.github.com",
+			"raw.githubusercontent.com",
+			"objects.githubusercontent.com",
+			"avatars.githubusercontent.com",
+			"github.githubassets.com",
+			"api.githubcopilot.com",
 		},
 	},
 	{
@@ -374,14 +473,26 @@ var builtInForeignDomainGroups = []DomainGroup{
 		Domains: []string{
 			"gitlab.com",
 			"gitlab-static.net",
+			"registry.gitlab.com",
 		},
 	},
 	{
-		Key:  "huggingface",
-		Name: "Hugging Face 模型下载及存储/CDN 重定向",
+		// Z-Library 没有公开的官方域名清单，网址经常更换；这里收的是 2026 年
+		// 常见的入口和登录域名，换了新网址需要在白名单里补。
+		Key:  "zlibrary",
+		Name: "Z-Library",
 		Domains: []string{
-			"huggingface.co",
-			"hf.co",
+			"zlib.shop",
+			"z-lib.id",
+			"z-lib.gd",
+			"z-lib.fm",
+			"z-lib.gs",
+			"z-lib.cx",
+			"z-lib.mx",
+			"z-library.sk",
+			"1lib.sk",
+			"singlelogin.re",
+			"singlelogin.co",
 		},
 	},
 }

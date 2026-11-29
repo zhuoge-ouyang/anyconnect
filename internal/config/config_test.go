@@ -234,7 +234,7 @@ func TestDefaultConfigUsesDomesticDirectMode(t *testing.T) {
 	for _, domain := range cfg.ForeignDomains {
 		foreignSet[domain] = struct{}{}
 	}
-	for _, want := range []string{"huggingface.co", "hf.co"} {
+	for _, want := range []string{"gemini.google.com", "chatgpt.com", "claude.ai", "gmail.com", "youtube.com", "x.com", "github.com", "gitlab.com"} {
 		if _, ok := foreignSet[want]; !ok {
 			t.Fatalf("DefaultConfig().ForeignDomains missing %q", want)
 		}

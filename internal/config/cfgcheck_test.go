@@ -44,8 +44,8 @@ func TestDistConfigParsesWithNewFields(t *testing.T) {
 	if cfg.RouteEntryLimit != DefaultRouteEntryLimit {
 		t.Fatalf("dist RouteEntryLimit = %d, want %d", cfg.RouteEntryLimit, DefaultRouteEntryLimit)
 	}
-	// Codex/GitHub/Claude/Hugging Face must be present.
-	want := []string{"openai.com", "chatgpt.com", "github.com", "gitlab.com", "anthropic.com", "claude.ai", "gemini.google.com", "huggingface.co", "hf.co"}
+	// 2026-11-29 重建后的每一类都要在发布模板里。
+	want := []string{"gemini.google.com", "openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "claude.com", "gmail.com", "google.com", "youtube.com", "pornhub.com", "x.com", "twitter.com", "github.com", "gitlab.com", "z-lib.id"}
 	set := map[string]struct{}{}
 	for _, d := range cfg.ForeignDomains {
 		set[d] = struct{}{}
