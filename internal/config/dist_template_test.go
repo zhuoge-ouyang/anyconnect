@@ -42,6 +42,23 @@ func TestDistTemplateParsesToBuiltInLists(t *testing.T) {
 	if got, want := cfg.ForeignDomains, defaultForeignDomains(); !equalStringSets(got, want) {
 		t.Fatalf("发布模板的国外白名单与代码不一致：got %d 条、want %d 条", len(got), len(want))
 	}
+	if got, want := cfg.ForeignCIDRs, defaultForeignCIDRs(); !equalStringSets(got, want) {
+		t.Fatalf("发布模板的国外 IP 白名单与代码不一致：got %v、want %v", got, want)
+	}
+}
+
+// IP 段写错会在摊平时被悄悄丢掉，所以每一项都必须已经是规范的 CIDR 形式。
+func TestBuiltInForeignCIDRsAreCanonical(t *testing.T) {
+	for _, group := range builtInForeignCIDRGroups {
+		for _, raw := range group.CIDRs {
+			if got, ok := canonicalCIDR(raw); !ok || got != raw {
+				t.Errorf("%s 组的 %q 规范化后是 %q（ok=%v）", group.Name, raw, got, ok)
+			}
+		}
+	}
+	if len(defaultForeignCIDRs()) == 0 {
+		t.Fatal("内置国外 IP 白名单为空")
+	}
 }
 
 // 新增或删除域名后，摊平结果要跟着变，避免分组和扁平名单各存一份。

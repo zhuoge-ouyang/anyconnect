@@ -85,6 +85,7 @@ func DefaultConfig() *Config {
 		TrafficBackend:     TrafficBackendAuto,
 		SplitMode:          SplitModeDomesticDirect,
 		ForeignDomains:     defaultForeignDomains(),
+		ForeignCIDRs:       defaultForeignCIDRs(),
 		RouteEntryLimit:    DefaultRouteEntryLimit,
 		ISPProxy:           defaultISPProxyConfig(),
 	}
@@ -495,10 +496,210 @@ var builtInForeignDomainGroups = []DomainGroup{
 			"singlelogin.co",
 		},
 	},
+	// 以下各组 2026-11-29 按本人同意的推荐加入。
+	{
+		Key:  "huggingface",
+		Name: "Hugging Face",
+		Domains: []string{
+			"huggingface.co",
+			"hf.co",
+			"cdn-lfs.huggingface.co",
+			"cdn-lfs.hf.co",
+			"cas-bridge.xethub.hf.co",
+		},
+	},
+	{
+		Key:  "pytorch",
+		Name: "PyTorch",
+		Domains: []string{
+			"pytorch.org",
+			"download.pytorch.org",
+		},
+	},
+	{
+		Key:  "docker",
+		Name: "Docker Hub",
+		Domains: []string{
+			"docker.com",
+			"docker.io",
+			"registry-1.docker.io",
+			"auth.docker.io",
+			"index.docker.io",
+			"hub.docker.com",
+			"download.docker.com",
+			"desktop.docker.com",
+			"production.cloudflare.docker.com",
+		},
+	},
+	{
+		Key:  "cursor",
+		Name: "Cursor",
+		Domains: []string{
+			"cursor.com",
+			"cursor.sh",
+			"cursorapi.com",
+			"cursor-cdn.com",
+			"www.cursor.com",
+			"api2.cursor.sh",
+			"api3.cursor.sh",
+			"repo42.cursor.sh",
+			"marketplace.cursorapi.com",
+		},
+	},
+	{
+		Key:  "perplexity",
+		Name: "Perplexity",
+		Domains: []string{
+			"perplexity.ai",
+			"pplx.ai",
+			"www.perplexity.ai",
+		},
+	},
+	{
+		Key:  "grok",
+		Name: "Grok / xAI",
+		Domains: []string{
+			"x.ai",
+			"grok.com",
+			"api.x.ai",
+			"accounts.x.ai",
+		},
+	},
+	{
+		Key:  "discord",
+		Name: "Discord",
+		Domains: []string{
+			"discord.com",
+			"discord.gg",
+			"discordapp.com",
+			"discordapp.net",
+			"discord.media",
+			"gateway.discord.gg",
+			"cdn.discordapp.com",
+			"media.discordapp.net",
+		},
+	},
+	{
+		// Telegram 客户端主要直接连官方 IP 段，IP 段见 builtInForeignCIDRGroups。
+		Key:  "telegram",
+		Name: "Telegram",
+		Domains: []string{
+			"telegram.org",
+			"t.me",
+			"telegram.me",
+			"telesco.pe",
+			"telegra.ph",
+			"tdesktop.com",
+			"web.telegram.org",
+		},
+	},
+	{
+		Key:  "reddit",
+		Name: "Reddit",
+		Domains: []string{
+			"reddit.com",
+			"redd.it",
+			"redditmedia.com",
+			"redditstatic.com",
+			"www.reddit.com",
+			"i.redd.it",
+			"v.redd.it",
+			"preview.redd.it",
+		},
+	},
+	{
+		Key:  "wikipedia",
+		Name: "维基百科",
+		Domains: []string{
+			"wikipedia.org",
+			"wikimedia.org",
+			"wikidata.org",
+			"wiktionary.org",
+			"zh.wikipedia.org",
+			"en.wikipedia.org",
+			"upload.wikimedia.org",
+		},
+	},
+	{
+		Key:  "meta",
+		Name: "Instagram / Facebook / WhatsApp",
+		Domains: []string{
+			"facebook.com",
+			"fb.com",
+			"fbcdn.net",
+			"facebook.net",
+			"fbsbx.com",
+			"messenger.com",
+			"instagram.com",
+			"cdninstagram.com",
+			"ig.me",
+			"whatsapp.com",
+			"whatsapp.net",
+			"wa.me",
+			"meta.com",
+			"www.facebook.com",
+			"www.instagram.com",
+			"web.whatsapp.com",
+		},
+	},
 }
 
 func defaultForeignDomains() []string {
 	return flattenDomainGroups(builtInForeignDomainGroups)
+}
+
+// CIDRGroup 是一组按用途归类的 IP/CIDR。
+type CIDRGroup struct {
+	Key   string
+	Name  string
+	CIDRs []string
+}
+
+// builtInForeignCIDRGroups 是国内直连模式下默认走 VPN 的国外 IP 段。和域名名单一样
+// 只在这里维护：configs/config.dist.yaml 的 foreign_ip_exceptions 段由
+// RenderDistListsTemplate 生成。
+var builtInForeignCIDRGroups = []CIDRGroup{
+	{
+		// Telegram 客户端直接连这些地址、不经过域名解析，只加域名规则不够。
+		// 来源：https://core.telegram.org/resources/cidr.txt（2026-11-29 取）。
+		Key:  "telegram",
+		Name: "Telegram",
+		CIDRs: []string{
+			"91.105.192.0/23",
+			"91.108.4.0/22",
+			"91.108.8.0/22",
+			"91.108.12.0/22",
+			"91.108.16.0/22",
+			"91.108.20.0/22",
+			"91.108.56.0/22",
+			"149.154.160.0/20",
+			"185.76.151.0/24",
+			"2001:67c:4e8::/48",
+			"2001:b28:f23c::/48",
+			"2001:b28:f23d::/48",
+			"2001:b28:f23f::/48",
+			"2a0a:f280::/32",
+		},
+	},
+}
+
+func defaultForeignCIDRs() []string {
+	seen := map[string]struct{}{}
+	cidrs := []string{}
+	for _, group := range builtInForeignCIDRGroups {
+		for _, raw := range group.CIDRs {
+			cidr, ok := canonicalCIDR(raw)
+			if !ok {
+				continue
+			}
+			if _, dup := seen[cidr]; dup {
+				continue
+			}
+			seen[cidr] = struct{}{}
+			cidrs = append(cidrs, cidr)
+		}
+	}
+	return cidrs
 }
 
 // flattenDomainGroups 把分组名单摊平成去重后的域名列表。

@@ -21,13 +21,37 @@ const (
 	distBlockEnd   = "# <<< 生成名单结束"
 )
 
-// RenderDistListsTemplate 返回发布模板里需要生成的两段文本（含首尾标记）。
+// RenderDistListsTemplate 返回发布模板里需要生成的各段文本（含首尾标记）。
 // 返回 map 的键是名单的顶层键名，方便更新时按段落替换。
 func RenderDistListsTemplate() map[string]string {
 	return map[string]string{
 		"domestic_domain_exceptions": renderDistDomainBlock("domestic_domain_exceptions", builtInDomesticDomainGroups),
 		"foreign_domain_exceptions":  renderDistDomainBlock("foreign_domain_exceptions", builtInForeignDomainGroups),
+		"foreign_ip_exceptions":      renderDistCIDRBlock("foreign_ip_exceptions", builtInForeignCIDRGroups),
 	}
+}
+
+// renderDistCIDRBlock 与 renderDistDomainBlock 相同，只是条目按 CIDR 规范化。
+func renderDistCIDRBlock(key string, groups []CIDRGroup) string {
+	var b strings.Builder
+	b.WriteString(distBlockBegin)
+	b.WriteString("（go test ./internal/config -run TestDistTemplateListsMatchBuiltInDefaults -update）")
+	b.WriteString("\n")
+	b.WriteString(key)
+	b.WriteString(":\n")
+	for _, group := range groups {
+		if len(group.CIDRs) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "  # %s\n", group.Name)
+		for _, raw := range group.CIDRs {
+			cidr, _ := canonicalCIDR(raw)
+			fmt.Fprintf(&b, "  - %q\n", cidr)
+		}
+	}
+	b.WriteString(distBlockEnd)
+	b.WriteString("\n")
+	return b.String()
 }
 
 func renderDistDomainBlock(key string, groups []DomainGroup) string {
