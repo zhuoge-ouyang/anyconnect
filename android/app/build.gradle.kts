@@ -12,8 +12,8 @@ android {
         // 域名分流依赖 Android 10 的 DnsResolver；更低的系统装上也永远连不上。
         minSdk = 29
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.4.1"
+        versionCode = 25
+        versionName = "0.4.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {

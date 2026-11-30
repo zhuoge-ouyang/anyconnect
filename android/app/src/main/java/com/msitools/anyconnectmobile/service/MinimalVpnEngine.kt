@@ -77,8 +77,8 @@ class MinimalVpnEngine(
             client.setLogLevel(LibOpenConnect.PRG_INFO)
             check(client.parseURL(server) == 0) { "OpenConnect rejected server URL" }
             val cookieResult = client.obtainCookie()
-            check(cookieResult == 0) { "OpenConnect authentication failed: $cookieResult" }
-            check(client.makeCSTPConnection() == 0) { "OpenConnect CSTP connection failed" }
+            if (cookieResult != 0) throw client.explain("OpenConnect authentication failed: $cookieResult")
+            if (client.makeCSTPConnection() != 0) throw client.explain("OpenConnect CSTP connection failed")
             check(client.setupDTLS(60) == 0) { "OpenConnect DTLS setup failed" }
             statsTicker = thread(name = "anyconnect-mobile-stats") { client.reportStatsWhileObserved() }
             val mainloopResult = client.mainloop(
@@ -86,7 +86,7 @@ class MinimalVpnEngine(
                 LibOpenConnect.RECONNECT_INTERVAL_MIN,
             )
             client.failure?.let { throw it }
-            check(client.isCanceled) { "VPN tunnel ended unexpectedly: $mainloopResult" }
+            if (!client.isCanceled) throw client.explain("VPN tunnel ended unexpectedly: $mainloopResult")
         } finally {
             activeClient = null
             statsTicker?.interrupt()
@@ -157,9 +157,37 @@ private class AndroidOpenConnectClient(
     var failure: Throwable? = null
         private set
 
+    private val serverIdentity = ServerIdentity()
+
+    /** 最近一次握手没核对上时的原因；只在 connect() 所在线程读写。 */
+    private var rejectedServer: ServerIdentityException? = null
+
     /** 保护原生对象的生死：统计、刷新和主线程都会叫它，释放之后就不能再碰。 */
     private val nativeLock = Any()
     private var nativeReleased = false
+
+    /**
+     * 引擎先用手机的系统证书核对，核对不过才来问。也可能只是它在这台手机上找不到系统证书，
+     * 所以用系统自己的办法复核一遍；还是不过就返回非 0 断开，此时账号还没发出去。
+     */
+    override fun onValidatePeerCert(reason: String?): Int = try {
+        // getHostname() 可能是实际连上的 IP，证书要对的是域名。
+        serverIdentity.verify(dnsName, peerCertChain.orEmpty().toList())
+        rejectedServer = null
+        0
+    } catch (failure: ServerIdentityException) {
+        android.util.Log.e(TAG, "Server certificate rejected; engine said: $reason", failure)
+        rejectedServer = failure
+        1
+    }
+
+    /** 引擎自己核对通过时不会来问，重连成功后在这里清掉之前的拒绝记录。 */
+    override fun onReconnected() {
+        rejectedServer = null
+    }
+
+    /** 引擎只报一个数字；如果是服务器身份没核对上，换成能看懂的原因。 */
+    fun explain(message: String): Exception = rejectedServer ?: IllegalStateException(message)
 
     override fun onProcessAuthForm(authForm: AuthForm): Int {
         logAuthForm(authForm)

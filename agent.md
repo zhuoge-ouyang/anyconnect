@@ -69,7 +69,7 @@ PowerShell -ExecutionPolicy Bypass -File tools\package.ps1
 - `configs/config.yaml`: 本机开发/运行配置，可能包含个人偏好。
 - `configs/config.dist.yaml`: 发布配置模板，打包时复制为安装包内的 `configs/config.yaml`。
 - `docs/packaging.md`: 打包行为和隐私说明。
-- `android/app`: 安卓客户端（Kotlin，原生 View + OpenConnect JNI）。构建、核心做法和验证见 `docs/android-0.4.1.md`；改 `MinimalVpnEngine` 的 TUN 安装/切换前必读其中“现在的做法”。
+- `android/app`: 安卓客户端（Kotlin，原生 View + OpenConnect JNI）。构建、核心做法和验证见 `docs/android-0.4.2.md`；改 `MinimalVpnEngine` 的 TUN 安装/切换前必读其中“现在的做法”。
 
 ## 开发原则
 
