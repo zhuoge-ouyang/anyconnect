@@ -1,168 +1,167 @@
 package com.msitools.anyconnectmobile.service
 
-import android.annotation.TargetApi
 import android.net.DnsResolver
 import android.net.Network
-import android.os.Build
 import android.os.CancellationSignal
-import com.msitools.anyconnectmobile.core.IpCidr
-import com.msitools.anyconnectmobile.core.IpFamily
-import java.io.Closeable
-import java.net.InetAddress
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
-internal data class DnsRouteSnapshot(
-    val routeTtlSeconds: Map<IpCidr, Long>,
-    val minimumTtlSeconds: Long,
-) {
-    val routes: List<IpCidr>
-        get() = routeTtlSeconds.keys.toList()
-}
+internal data class DnsQuery(
+    val host: String,
+    val type: DnsRecordType,
+)
 
 internal class DnsRuleRefreshException(
     message: String,
     cause: Throwable? = null,
 ) : IllegalStateException(message, cause)
 
-@TargetApi(Build.VERSION_CODES.Q)
-internal class VpnDnsRuleResolver(
-    private val network: Network,
-    private val dnsServer: InetAddress,
-) : Closeable {
-    private val cancelled = AtomicBoolean(false)
-    private val queryIds = AtomicInteger((System.nanoTime() and 0xffff).toInt())
-    private val activeQueries = ConcurrentHashMap.newKeySet<CancellationSignal>()
+/** 一批查询的结果：已拿到的答案，以及第一个彻底失败的查询。 */
+internal class DnsBatchResult(
+    val answers: Map<DnsQuery, DnsWireResponse>,
+    val failure: DnsRuleRefreshException?,
+)
+
+internal fun interface DnsTransport {
+    /**
+     * 发出一个查询，结果在 [executor] 上回调。
+     * @return 放弃这次查询。
+     */
+    fun send(
+        packet: ByteArray,
+        retry: Boolean,
+        executor: Executor,
+        onResult: (Result<RawDnsAnswer>) -> Unit,
+    ): () -> Unit
+}
+
+internal class RawDnsAnswer(val packet: ByteArray, val responseCode: Int)
+
+internal class AndroidDnsTransport(private val network: Network) : DnsTransport {
     private val resolver = DnsResolver.getInstance()
-    @Volatile
-    private var executor = Executors.newFixedThreadPool(MAX_PARALLEL_QUERIES)
 
-    fun resolve(
-        hosts: List<String>,
-        families: Set<IpFamily>,
-    ): DnsRouteSnapshot {
-        check(!cancelled.get()) { "DNS resolver is cancelled" }
-        val queries = hosts.distinct().flatMap { host ->
-            buildList {
-                if (IpFamily.IPV4 in families) add(DnsQuery(host, DnsRecordType.A))
-                if (IpFamily.IPV6 in families) add(DnsQuery(host, DnsRecordType.AAAA))
-            }
-        }
-        if (queries.isEmpty()) {
-            return DnsRouteSnapshot(emptyMap(), DEFAULT_EMPTY_REFRESH_SECONDS)
-        }
+    override fun send(
+        packet: ByteArray,
+        retry: Boolean,
+        executor: Executor,
+        onResult: (Result<RawDnsAnswer>) -> Unit,
+    ): () -> Unit {
+        val cancellation = CancellationSignal()
+        // 重发必须绕开系统缓存，否则会排在上一次丢了包的同名查询后面一起等。
+        val flags = if (retry) DnsResolver.FLAG_NO_CACHE_LOOKUP else DnsResolver.FLAG_EMPTY
+        resolver.rawQuery(network, packet, flags, executor, cancellation, object : DnsResolver.Callback<ByteArray> {
+            override fun onAnswer(answer: ByteArray, rcode: Int) = onResult(Result.success(RawDnsAnswer(answer, rcode)))
+            override fun onError(error: DnsResolver.DnsException) = onResult(Result.failure(error))
+        })
+        return cancellation::cancel
+    }
+}
 
-        val futures = queries.map { query ->
-            executor.submit<DnsWireResponse> { execute(query) }
-        }
-        return try {
-            val responses = futures.mapIndexed { index, future ->
-                future.await(queries[index])
-            }
-            val failedResponse = responses.firstOrNull {
-                it.responseCode != DNS_RCODE_SUCCESS && it.responseCode != DNS_RCODE_NAME_ERROR
-            }
-            check(failedResponse == null) {
-                "VPN DNS returned rcode=${failedResponse?.responseCode}"
-            }
-            val ttlByRoute = buildMap {
-                responses.flatMap(DnsWireResponse::records).forEach { record ->
-                    val route = IpCidr.from(record.address)
-                    put(route, maxOf(get(route) ?: 0L, record.ttlSeconds))
-                }
-            }
-            DnsRouteSnapshot(
-                routeTtlSeconds = ttlByRoute,
-                minimumTtlSeconds = responses.minOfOrNull(DnsWireResponse::minimumTtlSeconds)
-                    ?: DEFAULT_EMPTY_REFRESH_SECONDS,
-            )
-        } catch (failure: Throwable) {
-            futures.forEach { it.cancel(true) }
-            throw DnsRuleRefreshException(
-                "VPN DNS ${dnsServer.hostAddress} failed while resolving route mappings",
-                failure,
-            )
-        }
+/**
+ * 在调用线程里并发解析一批域名，不开线程池；回调都排进同一个队列，由调用线程依次处理。
+ *
+ * 系统解析器丢一个包要等 5 秒才重发，一批上百个查询几乎总会碰上。这里 1.5 秒没回音就补发一次，
+ * 先到的答案为准；总时限仍是 8 秒。
+ */
+internal class VpnDnsRuleResolver(
+    private val transport: DnsTransport,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private class Exchange(val query: DnsQuery, val id: Int, val packet: ByteArray) {
+        var attempts = 0
+        var deadlineMs = 0L
+        var lastError: Throwable? = null
+        val cancels = ArrayList<() -> Unit>(ATTEMPT_WAITS_MS.size)
     }
 
-    private fun Future<DnsWireResponse>.await(query: DnsQuery): DnsWireResponse =
-        try {
-            get(QUERY_DEADLINE_SECONDS, TimeUnit.SECONDS)
-        } catch (failure: Throwable) {
-            throw DnsRuleRefreshException(
-                "VPN DNS query failed for ${query.host} ${query.type.name}",
-                failure,
-            )
-        }
+    private val events = LinkedBlockingQueue<Runnable>()
+    private val active = LinkedHashSet<Exchange>()
+    private val answers = LinkedHashMap<DnsQuery, DnsWireResponse>()
+    private var failure: DnsRuleRefreshException? = null
+    private var nextId = (System.nanoTime() and 0xffff).toInt()
 
-    private fun execute(query: DnsQuery): DnsWireResponse {
-        check(!cancelled.get()) { "DNS resolver is cancelled" }
-        val id = queryIds.getAndIncrement() and 0xffff
-        val request = DnsPacketCodec.buildQuery(id, query.host, query.type)
-        val cancellation = CancellationSignal()
-        val completion = CompletableFuture<RawDnsAnswer>()
-        check(activeQueries.add(cancellation)) { "DNS query was registered twice" }
+    @Throws(InterruptedException::class)
+    fun resolve(queries: Collection<DnsQuery>): DnsBatchResult {
+        val waiting = ArrayDeque(queries)
         try {
-            resolver.rawQuery(
-                network,
-                request,
-                DnsResolver.FLAG_EMPTY,
-                DIRECT_EXECUTOR,
-                cancellation,
-                object : DnsResolver.Callback<ByteArray> {
-                    override fun onAnswer(answer: ByteArray, rcode: Int) {
-                        completion.complete(RawDnsAnswer(answer, rcode))
-                    }
-
-                    override fun onError(error: DnsResolver.DnsException) {
-                        completion.completeExceptionally(error)
-                    }
-                },
-            )
-            val answer = completion.get(QUERY_DEADLINE_SECONDS, TimeUnit.SECONDS)
-            return DnsPacketCodec.parseResponse(answer.packet, id, query.type).also { parsed ->
-                check(!parsed.truncated) {
-                    "Android DNS resolver returned a truncated response for ${query.host}"
-                }
-                check(parsed.responseCode == answer.responseCode) {
-                    "Android DNS resolver rcode ${answer.responseCode} did not match packet " +
-                        "rcode ${parsed.responseCode}"
-                }
+            while (waiting.isNotEmpty() || active.isNotEmpty()) {
+                while (active.size < MAX_IN_FLIGHT && waiting.isNotEmpty()) begin(waiting.removeFirst())
+                val deadlineMs = active.minOf { it.deadlineMs }
+                val event = events.poll((deadlineMs - nowMs()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                if (event != null) event.run() else expire(nowMs())
             }
         } finally {
-            activeQueries.remove(cancellation)
-            if (cancelled.get() || !completion.isDone) cancellation.cancel()
+            active.forEach { it.cancelAll() }
+            active.clear()
+        }
+        return DnsBatchResult(answers, failure)
+    }
+
+    private fun begin(query: DnsQuery) {
+        val id = nextId++ and 0xffff
+        val exchange = Exchange(query, id, DnsPacketCodec.buildQuery(id, query.host, query.type))
+        active += exchange
+        send(exchange)
+    }
+
+    private fun send(exchange: Exchange) {
+        exchange.deadlineMs = nowMs() + ATTEMPT_WAITS_MS[exchange.attempts]
+        val retry = exchange.attempts++ > 0
+        exchange.cancels += transport.send(exchange.packet, retry, events::put) { result -> accept(exchange, result) }
+    }
+
+    private fun accept(exchange: Exchange, result: Result<RawDnsAnswer>) {
+        if (exchange !in active) return
+        result.mapCatching { parse(exchange, it) }
+            .onSuccess { response ->
+                answers[exchange.query] = response
+                finish(exchange)
+            }
+            // 出错的这次先记下，等到点再补发；全部机会用完才算失败。
+            .onFailure { exchange.lastError = it }
+    }
+
+    private fun parse(exchange: Exchange, answer: RawDnsAnswer): DnsWireResponse {
+        val response = DnsPacketCodec.parseResponse(answer.packet, exchange.id, exchange.query.type)
+        check(!response.truncated) { "truncated response" }
+        check(response.responseCode == answer.responseCode) {
+            "rcode ${answer.responseCode} did not match packet rcode ${response.responseCode}"
+        }
+        check(response.responseCode == RCODE_SUCCESS || response.responseCode == RCODE_NAME_ERROR) {
+            "rcode ${response.responseCode}"
+        }
+        return response
+    }
+
+    private fun expire(now: Long) {
+        for (exchange in active.filter { it.deadlineMs <= now }) {
+            if (exchange.attempts < ATTEMPT_WAITS_MS.size) {
+                send(exchange)
+                continue
+            }
+            if (failure == null) {
+                failure = DnsRuleRefreshException(
+                    "VPN DNS query failed for ${exchange.query.host} ${exchange.query.type.name}: " +
+                        (exchange.lastError?.message ?: "no answer"),
+                    exchange.lastError,
+                )
+            }
+            finish(exchange)
         }
     }
 
-    override fun close() {
-        if (!cancelled.compareAndSet(false, true)) return
-        activeQueries.toList().forEach(CancellationSignal::cancel)
-        executor.shutdownNow()
+    private fun finish(exchange: Exchange) {
+        active -= exchange
+        exchange.cancelAll()
     }
 
-    private data class RawDnsAnswer(
-        val packet: ByteArray,
-        val responseCode: Int,
-    )
+    private fun Exchange.cancelAll() = cancels.forEach { it() }
 
-    private data class DnsQuery(
-        val host: String,
-        val type: DnsRecordType,
-    )
-
-    companion object {
-        private const val DNS_RCODE_SUCCESS = 0
-        private const val DNS_RCODE_NAME_ERROR = 3
-        private const val QUERY_DEADLINE_SECONDS = 8L
-        private const val MAX_PARALLEL_QUERIES = 8
-        private const val DEFAULT_EMPTY_REFRESH_SECONDS = 60L
-        private val DIRECT_EXECUTOR = Executor(Runnable::run)
+    private companion object {
+        const val MAX_IN_FLIGHT = 48
+        const val RCODE_SUCCESS = 0
+        const val RCODE_NAME_ERROR = 3
+        val ATTEMPT_WAITS_MS = longArrayOf(1_500L, 2_500L, 4_000L)
     }
 }

@@ -9,11 +9,23 @@ android {
 
     defaultConfig {
         applicationId = "com.msitools.anyconnectmobile"
-        minSdk = 26
+        // 域名分流依赖 Android 10 的 DnsResolver；更低的系统装上也永远连不上。
+        minSdk = 29
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.4.0-ui-v3"
+        versionCode = 24
+        versionName = "0.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    buildTypes {
+        release {
+            // 沿用已安装版本的 debug 证书，才能覆盖升级；换证书会让用户必须先卸载。
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 手机都是 arm64；x86_64 只给模拟器测试用，留在 debug 包里。
+            ndk { abiFilters += "arm64-v8a" }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,13 +33,6 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
-    }
-    sourceSets.named("main") {
-        val openConnectJava = rootProject.file("../.tmp-openconnect/openconnect/java/src")
-        if (openConnectJava.isDirectory) {
-            java.srcDir(openConnectJava)
-            java.exclude("com/example/**")
-        }
     }
 }
 

@@ -6,6 +6,10 @@ OpenConnect core and its JNI binding are from the OpenConnect project:
 https://www.infradead.org/openconnect/
 https://gitlab.com/openconnect/openconnect
 
+The Java side of the binding, org/infradead/libopenconnect/LibOpenConnect.java,
+is included unmodified from OpenConnect v9.12 under the GNU Lesser General
+Public License version 2.1.
+
 The F-Droid package page identifies OpenConnect for Android as GPLv2-or-later:
 https://f-droid.org/en/packages/net.openconnect_vpn.android/
 

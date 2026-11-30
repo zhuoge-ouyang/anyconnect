@@ -11,7 +11,8 @@ object SmartSelectionPolicy {
     const val SLOWEST_LIMIT_MS = 5_000L
     const val MIN_IMPROVEMENT_MS = 300L
 
-    val mandatoryVpnDomains = listOf("chatgpt.com", "api.openai.com")
+    /** 恢复原线路最多等这么久，之后把操作权还给用户。 */
+    const val RESTORE_TIMEOUT_MS = 45_000L
 
     data class Round(
         val chatGptHealthy: Boolean,
@@ -58,13 +59,6 @@ object SmartSelectionPolicy {
         }
         return current.medianMs - candidate.medianMs >= MIN_IMPROVEMENT_MS &&
             candidate.medianMs.toDouble() <= current.medianMs.toDouble() * 0.75
-    }
-
-    fun effectiveVpnRules(mode: ConnectionMode, userRules: String): String {
-        if (mode != ConnectionMode.DOMESTIC_DIRECT) return userRules
-        return (WhitelistRuleExpander.expand(userRules) + mandatoryVpnDomains)
-            .distinct()
-            .joinToString("\n")
     }
 
     private fun qualified(metrics: Metrics, rounds: Int): Boolean =

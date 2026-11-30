@@ -24,14 +24,12 @@ internal data class DnsWireResponse(
     val responseCode: Int,
     val truncated: Boolean,
 ) {
-    val addresses: List<InetAddress>
-        get() = records.map(DnsAddressRecord::address).distinct()
-
     val minimumTtlSeconds: Long
-        get() = records.minOfOrNull(DnsAddressRecord::ttlSeconds) ?: DEFAULT_NEGATIVE_TTL_SECONDS
+        get() = records.minOfOrNull(DnsAddressRecord::ttlSeconds) ?: NO_RECORD_RECHECK_SECONDS
 
     companion object {
-        private const val DEFAULT_NEGATIVE_TTL_SECONDS = 60L
+        // 很多域名就是没有 IPv6 地址，没必要每分钟再问一遍。
+        private const val NO_RECORD_RECHECK_SECONDS = 300L
     }
 }
 
@@ -132,7 +130,7 @@ internal object DnsPacketCodec {
         return DnsWireResponse(
             records = records,
             responseCode = responseCode,
-            truncated = truncated,
+            truncated = false,
         )
     }
 

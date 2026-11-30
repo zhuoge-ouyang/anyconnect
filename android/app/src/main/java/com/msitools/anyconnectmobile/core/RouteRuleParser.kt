@@ -10,13 +10,7 @@ data class ParsedRouteRule(
 
 object RouteRuleParser {
     fun parse(rawRules: String): List<ParsedRouteRule> =
-        rawRules.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { it.startsWith("#") }
-            .mapNotNull(::parseLine)
-            .distinctBy { "${it.value}/${it.prefixLength}/${it.isHost}" }
-            .toList()
+        rawRules.lineSequence().mapNotNull(::parseLine).distinct().toList()
 
     private fun parseLine(line: String): ParsedRouteRule? {
         val normalized = normalize(line) ?: return null

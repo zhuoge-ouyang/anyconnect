@@ -8,135 +8,101 @@ data class ClientSettings(
     val siteName: String,
     val siteServer: String,
     val mode: ConnectionMode,
-    val domesticDirectRules: String,
-    val foreignDirectRules: String,
-    val lastState: String,
+    val customRules: Map<ConnectionMode, String>,
     val lastMessage: String,
-    val lastNodeName: String,
-    val lastMode: ConnectionMode,
-    val rxBps: Long,
-    val txBps: Long,
-    val lastUpdatedAtMs: Long,
     val smartModeActive: Boolean,
-    val normalSiteName: String,
-    val normalSiteServer: String,
-) {
-    fun rulesFor(mode: ConnectionMode): String = BuiltInWhitelist.effectiveRules(
-        mode,
-        when (mode) {
-            ConnectionMode.DOMESTIC_DIRECT -> domesticDirectRules
-            ConnectionMode.FOREIGN_DIRECT -> foreignDirectRules
-        },
-    )
+    val normalSite: VpnSite?,
+)
+
+/** 智能选线要记住的东西；单独成接口，状态机才能脱离 Android 测试。 */
+interface SmartSelectionStore {
+    fun saveSmartTransaction(transaction: SmartSelectionTransaction)
+    fun loadSmartTransaction(): SmartSelectionTransaction?
+    fun clearSmartTransaction()
+    fun acceptSmartSelection(original: VpnSite, recommended: VpnSite)
+    fun loadSmartHistory(): Map<String, SmartHealthRecord>
+    fun recordSmartResult(site: String, metrics: SmartSelectionPolicy.Metrics, success: Boolean)
 }
 
-class ClientPreferences(context: Context) {
+class ClientPreferences(context: Context) : SmartSelectionStore {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun load(): ClientSettings = ClientSettings(
-        username = prefs.getString(KEY_USERNAME, "").orEmpty(),
-        password = prefs.getString(KEY_PASSWORD, "").orEmpty(),
-        siteName = prefs.getString(KEY_SITE_NAME, DEFAULT_SITE_NAME).orEmpty(),
-        siteServer = prefs.getString(KEY_SITE_SERVER, "").orEmpty(),
+        username = string(KEY_USERNAME),
+        password = string(KEY_PASSWORD),
+        siteName = string(KEY_SITE_NAME).ifEmpty { VpnSiteCatalog.defaultSite().name },
+        siteServer = string(KEY_SITE_SERVER),
         mode = ConnectionMode.fromStored(prefs.getString(KEY_MODE, null)),
-        domesticDirectRules = prefs.getString(KEY_DOMESTIC_DIRECT_RULES, "").orEmpty(),
-        foreignDirectRules = prefs.getString(KEY_FOREIGN_DIRECT_RULES, "").orEmpty(),
-        lastState = prefs.getString(KEY_LAST_STATE, "").orEmpty(),
-        lastMessage = prefs.getString(KEY_LAST_MESSAGE, "").orEmpty(),
-        lastNodeName = prefs.getString(KEY_LAST_NODE_NAME, "").orEmpty(),
-        lastMode = ConnectionMode.fromStored(prefs.getString(KEY_LAST_MODE, null)),
-        rxBps = prefs.getLong(KEY_RX_BPS, 0L),
-        txBps = prefs.getLong(KEY_TX_BPS, 0L),
-        lastUpdatedAtMs = prefs.getLong(KEY_LAST_UPDATED_AT_MS, 0L),
+        customRules = ConnectionMode.entries.associateWith { string(rulesKey(it)) },
+        lastMessage = string(KEY_LAST_MESSAGE),
         smartModeActive = prefs.getBoolean(KEY_SMART_MODE_ACTIVE, false),
-        normalSiteName = prefs.getString(KEY_NORMAL_SITE_NAME, "").orEmpty(),
-        normalSiteServer = prefs.getString(KEY_NORMAL_SITE_SERVER, "").orEmpty(),
+        normalSite = siteOrNull(KEY_NORMAL_SITE_NAME, KEY_NORMAL_SITE_SERVER),
     )
 
-    fun saveSettings(
-        username: String,
-        password: String,
-        site: VpnSite,
-        mode: ConnectionMode,
-        domesticDirectRules: String,
-        foreignDirectRules: String,
-    ) {
+    fun saveAccount(username: String, password: String) {
+        prefs.edit().putString(KEY_USERNAME, username).putString(KEY_PASSWORD, password).apply()
+    }
+
+    /** 亲手选定一条线路，等于放弃智能选线留下的“常用线路”。 */
+    fun saveSite(site: VpnSite) {
         prefs.edit()
-            .putString(KEY_USERNAME, username)
-            .putString(KEY_PASSWORD, password)
             .putString(KEY_SITE_NAME, site.name)
             .putString(KEY_SITE_SERVER, site.server)
-            .putString(KEY_MODE, mode.name)
-            .putString(KEY_DOMESTIC_DIRECT_RULES, domesticDirectRules)
-            .putString(KEY_FOREIGN_DIRECT_RULES, foreignDirectRules)
             .putBoolean(KEY_SMART_MODE_ACTIVE, false)
             .remove(KEY_NORMAL_SITE_NAME)
             .remove(KEY_NORMAL_SITE_SERVER)
             .apply()
     }
 
-    fun saveRules(domesticDirectRules: String, foreignDirectRules: String, mode: ConnectionMode) {
-        prefs.edit()
-            .putString(KEY_DOMESTIC_DIRECT_RULES, domesticDirectRules)
-            .putString(KEY_FOREIGN_DIRECT_RULES, foreignDirectRules)
-            .putString(KEY_MODE, mode.name)
-            .apply()
+    fun saveMode(mode: ConnectionMode) {
+        prefs.edit().putString(KEY_MODE, mode.name).apply()
     }
 
-    fun saveSmartTransaction(transaction: SmartSelectionTransaction) {
+    fun saveRules(mode: ConnectionMode, rules: String) {
+        prefs.edit().putString(rulesKey(mode), rules).apply()
+    }
+
+    fun saveLastMessage(message: String) {
+        prefs.edit().putString(KEY_LAST_MESSAGE, message).apply()
+    }
+
+    override fun saveSmartTransaction(transaction: SmartSelectionTransaction) {
         prefs.edit()
             .putBoolean(KEY_SMART_TX_PENDING, true)
             .putString(KEY_SMART_TX_SITE_NAME, transaction.originalSite.name)
             .putString(KEY_SMART_TX_SITE_SERVER, transaction.originalSite.server)
             .putString(KEY_SMART_TX_MODE, transaction.originalMode.name)
-            .putLong(KEY_SMART_TX_STARTED_AT, transaction.startedAtMs)
-            .commit()
+            .apply()
     }
 
-    fun loadSmartTransaction(): SmartSelectionTransaction? {
+    override fun loadSmartTransaction(): SmartSelectionTransaction? {
         if (!prefs.getBoolean(KEY_SMART_TX_PENDING, false)) return null
-        val name = prefs.getString(KEY_SMART_TX_SITE_NAME, "").orEmpty()
-        val server = prefs.getString(KEY_SMART_TX_SITE_SERVER, "").orEmpty()
-        if (name.isBlank() || server.isBlank()) return null
         return SmartSelectionTransaction(
-            originalSite = VpnSite(name, server),
+            originalSite = siteOrNull(KEY_SMART_TX_SITE_NAME, KEY_SMART_TX_SITE_SERVER) ?: return null,
             originalMode = ConnectionMode.fromStored(prefs.getString(KEY_SMART_TX_MODE, null)),
-            startedAtMs = prefs.getLong(KEY_SMART_TX_STARTED_AT, 0L),
         )
     }
 
-    fun clearSmartTransaction() {
-        prefs.edit().putBoolean(KEY_SMART_TX_PENDING, false).commit()
+    override fun clearSmartTransaction() {
+        prefs.edit().putBoolean(KEY_SMART_TX_PENDING, false).apply()
     }
 
-    fun acceptSmartSelection(original: VpnSite, recommended: VpnSite) {
-        val current = load()
-        val normal = if (current.smartModeActive && current.normalSiteName.isNotBlank()) {
-            VpnSite(current.normalSiteName, current.normalSiteServer)
-        } else {
-            original
-        }
+    override fun acceptSmartSelection(original: VpnSite, recommended: VpnSite) {
+        val settings = load()
+        val normal = settings.normalSite?.takeIf { settings.smartModeActive } ?: original
         prefs.edit()
             .putBoolean(KEY_SMART_MODE_ACTIVE, true)
             .putString(KEY_NORMAL_SITE_NAME, normal.name)
             .putString(KEY_NORMAL_SITE_SERVER, normal.server)
             .putString(KEY_SITE_NAME, recommended.name)
             .putString(KEY_SITE_SERVER, recommended.server)
-            .commit()
+            .apply()
     }
 
-    fun clearSmartMode(normal: VpnSite) {
-        prefs.edit()
-            .putBoolean(KEY_SMART_MODE_ACTIVE, false)
-            .putString(KEY_SITE_NAME, normal.name)
-            .putString(KEY_SITE_SERVER, normal.server)
-            .commit()
-    }
-
-    fun loadSmartHistory(): Map<String, SmartHealthRecord> =
+    override fun loadSmartHistory(): Map<String, SmartHealthRecord> =
         prefs.getStringSet(KEY_SMART_HISTORY_SITES, emptySet()).orEmpty().associateWith(::loadHealthRecord)
 
-    fun recordSmartResult(site: String, metrics: SmartSelectionPolicy.Metrics, success: Boolean) {
+    override fun recordSmartResult(site: String, metrics: SmartSelectionPolicy.Metrics, success: Boolean) {
         val previous = loadHealthRecord(site)
         val now = System.currentTimeMillis()
         val next = if (success) {
@@ -145,7 +111,6 @@ class ClientPreferences(context: Context) {
                 consecutiveFailures = 0,
                 lastSuccessAtMs = now,
                 medianMs = metrics.medianMs,
-                slowestMs = metrics.slowestMs,
             )
         } else {
             previous.copy(
@@ -154,63 +119,46 @@ class ClientPreferences(context: Context) {
                 lastFailureAtMs = now,
             )
         }
-        val sites = prefs.getStringSet(KEY_SMART_HISTORY_SITES, emptySet()).orEmpty().toMutableSet().apply { add(site) }
         val key = healthKey(site)
         prefs.edit()
-            .putStringSet(KEY_SMART_HISTORY_SITES, sites)
+            .putStringSet(KEY_SMART_HISTORY_SITES, prefs.getStringSet(KEY_SMART_HISTORY_SITES, emptySet()).orEmpty() + site)
             .putInt("${key}_successes", next.successes)
             .putInt("${key}_failures", next.failures)
             .putInt("${key}_consecutive", next.consecutiveFailures)
             .putLong("${key}_last_success", next.lastSuccessAtMs)
             .putLong("${key}_last_failure", next.lastFailureAtMs)
             .putLong("${key}_median", next.medianMs)
-            .putLong("${key}_slowest", next.slowestMs)
-            .commit()
-    }
-
-    fun markSmartSelected(site: String) {
-        prefs.edit().putLong("${healthKey(site)}_last_selected", System.currentTimeMillis()).commit()
+            .apply()
     }
 
     private fun loadHealthRecord(site: String): SmartHealthRecord {
         val key = healthKey(site)
         return SmartHealthRecord(
-            siteName = site,
             successes = prefs.getInt("${key}_successes", 0),
             failures = prefs.getInt("${key}_failures", 0),
             consecutiveFailures = prefs.getInt("${key}_consecutive", 0),
             lastSuccessAtMs = prefs.getLong("${key}_last_success", 0L),
             lastFailureAtMs = prefs.getLong("${key}_last_failure", 0L),
             medianMs = prefs.getLong("${key}_median", 0L),
-            slowestMs = prefs.getLong("${key}_slowest", 0L),
-            lastSelectedAtMs = prefs.getLong("${key}_last_selected", 0L),
         )
+    }
+
+    private fun string(key: String): String = prefs.getString(key, "").orEmpty()
+
+    private fun siteOrNull(nameKey: String, serverKey: String): VpnSite? {
+        val site = VpnSite(string(nameKey), string(serverKey))
+        return site.takeIf { it.name.isNotBlank() && it.server.isNotBlank() }
+    }
+
+    private fun rulesKey(mode: ConnectionMode): String = when (mode) {
+        ConnectionMode.DOMESTIC_DIRECT -> KEY_DOMESTIC_DIRECT_RULES
+        ConnectionMode.FOREIGN_DIRECT -> KEY_FOREIGN_DIRECT_RULES
     }
 
     private fun healthKey(site: String): String = "smart_health_${Integer.toHexString(site.hashCode())}"
 
-    fun saveConnectionStatus(
-        state: String,
-        message: String,
-        nodeName: String,
-        mode: ConnectionMode,
-        rxBps: Long,
-        txBps: Long,
-    ) {
-        prefs.edit()
-            .putString(KEY_LAST_STATE, state)
-            .putString(KEY_LAST_MESSAGE, message)
-            .putString(KEY_LAST_NODE_NAME, nodeName)
-            .putString(KEY_LAST_MODE, mode.name)
-            .putLong(KEY_RX_BPS, rxBps)
-            .putLong(KEY_TX_BPS, txBps)
-            .putLong(KEY_LAST_UPDATED_AT_MS, System.currentTimeMillis())
-            .commit()
-    }
-
     companion object {
         private const val PREFS_NAME = "anyconnect_mobile_settings"
-        private const val DEFAULT_SITE_NAME = "22.日本"
 
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD = "password"
@@ -219,13 +167,7 @@ class ClientPreferences(context: Context) {
         private const val KEY_MODE = "mode"
         private const val KEY_DOMESTIC_DIRECT_RULES = "domestic_direct_rules"
         private const val KEY_FOREIGN_DIRECT_RULES = "foreign_direct_rules"
-        private const val KEY_LAST_STATE = "last_state"
         private const val KEY_LAST_MESSAGE = "last_message"
-        private const val KEY_LAST_NODE_NAME = "last_node_name"
-        private const val KEY_LAST_MODE = "last_mode"
-        private const val KEY_RX_BPS = "rx_bps"
-        private const val KEY_TX_BPS = "tx_bps"
-        private const val KEY_LAST_UPDATED_AT_MS = "last_updated_at_ms"
         private const val KEY_SMART_MODE_ACTIVE = "smart_mode_active"
         private const val KEY_NORMAL_SITE_NAME = "normal_site_name"
         private const val KEY_NORMAL_SITE_SERVER = "normal_site_server"
@@ -233,7 +175,6 @@ class ClientPreferences(context: Context) {
         private const val KEY_SMART_TX_SITE_NAME = "smart_tx_site_name"
         private const val KEY_SMART_TX_SITE_SERVER = "smart_tx_site_server"
         private const val KEY_SMART_TX_MODE = "smart_tx_mode"
-        private const val KEY_SMART_TX_STARTED_AT = "smart_tx_started_at"
         private const val KEY_SMART_HISTORY_SITES = "smart_history_sites"
     }
 }
@@ -241,5 +182,4 @@ class ClientPreferences(context: Context) {
 data class SmartSelectionTransaction(
     val originalSite: VpnSite,
     val originalMode: ConnectionMode,
-    val startedAtMs: Long,
 )

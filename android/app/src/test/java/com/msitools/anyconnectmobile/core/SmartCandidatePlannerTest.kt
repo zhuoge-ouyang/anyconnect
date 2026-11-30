@@ -16,12 +16,8 @@ class SmartCandidatePlannerTest {
             VpnSite("24.美国", "https://us.example:10000"),
         )
         val history = mapOf(
-            "22.日本" to SmartHealthRecord("22.日本", successes = 4, lastSuccessAtMs = now - 1_000L),
-            "21.韩国" to SmartHealthRecord(
-                "21.韩国",
-                consecutiveFailures = 1,
-                lastFailureAtMs = now - 500L,
-            ),
+            "22.日本" to SmartHealthRecord(successes = 4, lastSuccessAtMs = now - 1_000L),
+            "21.韩国" to SmartHealthRecord(consecutiveFailures = 1, lastFailureAtMs = now - 500L),
         )
         assertEquals(
             listOf("22.日本", "24.美国"),

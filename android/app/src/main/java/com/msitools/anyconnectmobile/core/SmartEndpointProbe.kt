@@ -1,7 +1,11 @@
 package com.msitools.anyconnectmobile.core
 
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URI
 import java.net.URL
+import java.util.concurrent.Executors
 
 class SmartEndpointProbe(
     private val vpnActive: () -> Boolean,
@@ -85,4 +89,24 @@ class SmartEndpointProbe(
     }
 
     private data class EndpointResult(val healthy: Boolean, val blocked: Boolean)
+}
+
+/** 首次选线没有历史成绩时，按候选服务器的握手快慢排序；连不上的排到最后。 */
+fun rankByReachability(candidates: List<VpnSite>, deadlineAtMs: Long): List<VpnSite> {
+    val pool = Executors.newFixedThreadPool(candidates.size.coerceAtLeast(1))
+    return try {
+        candidates.map { site ->
+            pool.submit<Pair<VpnSite, Long>> {
+                val startedAt = System.currentTimeMillis()
+                val reachable = runCatching {
+                    val uri = URI(site.server)
+                    val timeout = (deadlineAtMs - startedAt).coerceIn(1L, 2_000L).toInt()
+                    Socket().use { it.connect(InetSocketAddress(uri.host, if (uri.port > 0) uri.port else 443), timeout) }
+                }.isSuccess
+                site to if (reachable) System.currentTimeMillis() - startedAt else Long.MAX_VALUE
+            }
+        }.map { it.get() }.sortedBy { it.second }.map { it.first }
+    } finally {
+        pool.shutdownNow()
+    }
 }

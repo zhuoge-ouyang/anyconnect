@@ -39,7 +39,7 @@ class DnsPacketCodecTest {
 
         assertFalse(parsed.truncated)
         assertEquals(0, parsed.responseCode)
-        assertEquals(listOf(InetAddress.getByName("8.8.8.8")), parsed.addresses)
+        assertEquals(listOf(InetAddress.getByName("8.8.8.8")), parsed.records.map { it.address })
         assertEquals(120L, parsed.minimumTtlSeconds)
     }
 
@@ -58,7 +58,7 @@ class DnsPacketCodecTest {
         )
 
         assertTrue(parsed.truncated)
-        assertTrue(parsed.addresses.isEmpty())
+        assertTrue(parsed.records.isEmpty())
     }
 
     @Test
@@ -79,7 +79,7 @@ class DnsPacketCodecTest {
         )
 
         assertTrue(parsed.truncated)
-        assertTrue(parsed.addresses.isEmpty())
+        assertTrue(parsed.records.isEmpty())
     }
 
     @Test(expected = DnsProtocolException::class)

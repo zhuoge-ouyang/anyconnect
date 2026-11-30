@@ -17,7 +17,7 @@ class VpnRoutePlannerTest {
             mode = ConnectionMode.DOMESTIC_DIRECT,
             families = ipv4,
             resolvedRules = emptyList(),
-            dnsRoutes = listOf(vpnDns),
+            tunnelRoutes = listOf(vpnDns),
             sdkInt = 31,
         )
 
@@ -31,7 +31,7 @@ class VpnRoutePlannerTest {
             mode = ConnectionMode.DOMESTIC_DIRECT,
             families = ipv4,
             resolvedRules = listOf(foreignHost),
-            dnsRoutes = listOf(vpnDns),
+            tunnelRoutes = listOf(vpnDns),
             sdkInt = 31,
         )
 
@@ -47,7 +47,7 @@ class VpnRoutePlannerTest {
             mode = ConnectionMode.FOREIGN_DIRECT,
             families = ipv4,
             resolvedRules = listOf(domesticHost),
-            dnsRoutes = listOf(vpnDns),
+            tunnelRoutes = listOf(vpnDns),
             sdkInt = 33,
         )
 
@@ -57,13 +57,57 @@ class VpnRoutePlannerTest {
         assertTrue(plan.excludes.any { it.contains(InetAddress.getByName("192.168.3.1")) })
     }
 
+    /** 换路由表时系统按顺序逐条添加；DNS 和隧道网段排最前，断档最短。 */
     @Test
-    fun foreignDirectUsesComplementRoutesOnApi26To32() {
+    fun tunnelRoutesComeFirstAndStayInTheTunnelInBothModes() {
+        val tunnelSubnet = IpCidr.parse("10.104.0.0/16")
+        for (mode in ConnectionMode.entries) {
+            for (sdkInt in listOf(31, 33)) {
+                val plan = VpnRoutePlanner.create(
+                    mode = mode,
+                    families = ipv4,
+                    resolvedRules = listOf(foreignHost),
+                    tunnelRoutes = listOf(vpnDns, tunnelSubnet),
+                    sdkInt = sdkInt,
+                )
+                assertTrue("$mode on API $sdkInt", plan.includes.take(2) == listOf(vpnDns, tunnelSubnet))
+                assertFalse("$mode on API $sdkInt", tunnelSubnet in plan.excludes)
+            }
+        }
+    }
+
+    /** VpnService 对回环地址抛 "Bad address"，只要出现一条，整条连接就建不起来。 */
+    @Test
+    fun neverHandsLoopbackRoutesToVpnService() {
+        val loopbackAnswers = listOf(IpCidr.parse("127.0.0.1/32"), IpCidr.parse("::1/128"), foreignHost)
+        for (mode in ConnectionMode.entries) {
+            for (sdkInt in listOf(29, 32, 33, 35)) {
+                val plan = VpnRoutePlanner.create(
+                    mode = mode,
+                    families = setOf(IpFamily.IPV4, IpFamily.IPV6),
+                    resolvedRules = loopbackAnswers,
+                    tunnelRoutes = listOf(vpnDns),
+                    sdkInt = sdkInt,
+                )
+                assertFalse(
+                    "$mode on API $sdkInt",
+                    (plan.includes + plan.excludes).any { it.address().isLoopbackAddress },
+                )
+                assertFalse(
+                    "$mode on API $sdkInt must not route loopback into the tunnel",
+                    plan.includes.any { it.prefixLength > 0 && it.contains(InetAddress.getByName("127.0.0.1")) },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun foreignDirectUsesComplementRoutesBeforeApi33() {
         val plan = VpnRoutePlanner.create(
             mode = ConnectionMode.FOREIGN_DIRECT,
             families = ipv4,
             resolvedRules = listOf(domesticHost),
-            dnsRoutes = listOf(vpnDns),
+            tunnelRoutes = listOf(vpnDns),
             sdkInt = 31,
         )
 

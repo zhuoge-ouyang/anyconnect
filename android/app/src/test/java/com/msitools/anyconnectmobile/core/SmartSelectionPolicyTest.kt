@@ -36,10 +36,4 @@ class SmartSelectionPolicyTest {
         assertTrue(SmartSelectionPolicy.materiallyBetter(current, SmartSelectionPolicy.evaluate(healthy(4, 1_400L))))
         assertFalse(SmartSelectionPolicy.materiallyBetter(current, SmartSelectionPolicy.evaluate(healthy(4, 1_600L))))
     }
-
-    @Test
-    fun mandatoryProbeDomainsAreAlwaysVpnRulesInDomesticDirectMode() {
-        val rules = SmartSelectionPolicy.effectiveVpnRules(ConnectionMode.DOMESTIC_DIRECT, "youtube.com")
-        assertTrue(rules.lines().containsAll(listOf("chatgpt.com", "api.openai.com", "youtube.com")))
-    }
 }

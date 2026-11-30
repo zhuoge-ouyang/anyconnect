@@ -1,9 +1,10 @@
 package com.msitools.anyconnectmobile.core
 
+import java.math.BigInteger
+
 data class VpnRoutePlan(
     val includes: List<IpCidr>,
     val excludes: List<IpCidr>,
-    val directSet: List<IpCidr>,
 )
 
 object VpnRoutePlanner {
@@ -30,39 +31,46 @@ object VpnRoutePlanner {
         "2001:db8::/32",
     ).map(IpCidr::parse)
 
+    /**
+     * @param tunnelRoutes 两种模式都必须走隧道的地址：VPN 的 DNS 和隧道自己的网段。
+     * 排在最前面，换路由表时系统逐条添加，DNS 最先恢复。
+     */
     fun create(
         mode: ConnectionMode,
         families: Set<IpFamily>,
-        resolvedRules: List<IpCidr>,
-        dnsRoutes: List<IpCidr>,
+        resolvedRules: Collection<IpCidr>,
+        tunnelRoutes: Collection<IpCidr>,
         sdkInt: Int,
     ): VpnRoutePlan {
         require(families.isNotEmpty()) { "VPN did not provide an IP address" }
-        val rules = IpCidrMath.collapse(resolvedRules.filter { it.family in families })
-        val dns = dnsRoutes.filter { it.family in families }.distinct()
+        val rules = IpCidrMath.collapse(resolvedRules.filter { it.family in families && !it.isLoopback() })
+        val tunnel = tunnelRoutes.filter { it.family in families }.distinct()
         return when (mode) {
             ConnectionMode.DOMESTIC_DIRECT -> VpnRoutePlan(
-                includes = IpCidrMath.collapse(rules + dns),
+                includes = (tunnel + rules).distinct(),
                 excludes = emptyList(),
-                directSet = emptyList(),
             )
 
             ConnectionMode.FOREIGN_DIRECT -> {
                 val direct = IpCidrMath.collapse(systemDirect.filter { it.family in families } + rules)
                 if (sdkInt >= 33) {
                     VpnRoutePlan(
-                        includes = families.sorted().map { IpCidr(java.math.BigInteger.ZERO, 0, it) } + dns,
-                        excludes = direct,
-                        directSet = direct,
+                        includes = tunnel + families.sorted().map { IpCidr(BigInteger.ZERO, 0, it) },
+                        excludes = direct.filterNot { it.isLoopback() },
                     )
                 } else {
                     VpnRoutePlan(
-                        includes = families.sorted().flatMap { IpCidrMath.complement(direct, it) } + dns,
+                        includes = tunnel + families.sorted().flatMap { IpCidrMath.complement(direct, it) },
                         excludes = emptyList(),
-                        directSet = direct,
                     )
                 }
             }
         }
     }
+
+    /**
+     * VpnService 收到回环地址会抛 "Bad address"，整条连接随之失败；回环流量本来就不经过 VPN，不需要路由。
+     * 补集算法仍要把它算作直连，否则补出来的路由会覆盖到它。
+     */
+    private fun IpCidr.isLoopback(): Boolean = address().isLoopbackAddress
 }

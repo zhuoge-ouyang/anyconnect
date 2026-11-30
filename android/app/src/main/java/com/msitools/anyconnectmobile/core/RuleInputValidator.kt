@@ -5,14 +5,13 @@ import java.net.URI
 import java.net.URISyntaxException
 
 object RuleInputValidator {
-    private val aliases = setOf("google", "谷歌", "goole", "youtube")
     private val domainLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val hexGroup = Regex("[0-9a-fA-F]{1,4}")
 
     private data class Result(val normalized: String? = null, val error: String? = null)
 
     fun validate(raw: String): String? {
-        val items = split(raw)
+        val items = WhitelistRuleExpander.splitRawRules(raw)
         if (items.isEmpty()) return "请输入域名、网址、IP 地址或 CIDR"
         for ((index, item) in items.withIndex()) {
             val error = parse(item).error
@@ -22,7 +21,7 @@ object RuleInputValidator {
     }
 
     fun normalize(raw: String): String {
-        val items = split(raw)
+        val items = WhitelistRuleExpander.splitRawRules(raw)
         require(items.isNotEmpty()) { "请输入域名、网址、IP 地址或 CIDR" }
         return items.mapIndexed { index, item ->
             val result = parse(item)
@@ -31,16 +30,10 @@ object RuleInputValidator {
         }.joinToString("\n")
     }
 
-    private fun split(raw: String): List<String> = raw.lineSequence()
-        .flatMap { it.split(',', '，', ';', '；').asSequence() }
-        .map { it.substringBefore("#").trim().trimEnd(',') }
-        .filter { it.isNotEmpty() }
-        .toList()
-
     private fun parse(item: String): Result {
         if (item.any(Char::isWhitespace)) return invalid("规则中不能包含空白字符")
         val lower = item.lowercase()
-        if (lower in aliases) return Result(normalized = lower)
+        if (lower in WhitelistRuleExpander.keywords) return Result(normalized = lower)
         if (item.contains("://")) return parseUrl(item)
         if (item.contains('/')) return parseCidr(item)
         if (item.contains(':')) {

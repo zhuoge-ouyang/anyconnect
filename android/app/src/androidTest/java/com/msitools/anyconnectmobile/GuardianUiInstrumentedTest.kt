@@ -100,7 +100,7 @@ class GuardianUiInstrumentedTest {
         }.error)
         onMain {
             assertEquals(0, actions.connectCalls)
-            assertTrue(ui.usernameInput.text.isNullOrEmpty())
+            assertEquals("", ui.username)
         }
         setDialogInput("isolated-ui-user", "用户名")
         clickDialogText("连接")
@@ -109,31 +109,31 @@ class GuardianUiInstrumentedTest {
         }.error)
         onMain {
             assertEquals(0, actions.connectCalls)
-            assertTrue(ui.usernameInput.text.isNullOrEmpty())
-            assertTrue(ui.passwordInput.text.isNullOrEmpty())
+            assertEquals("", ui.username)
+            assertEquals("", ui.password)
         }
         setDialogInput("isolated-ui-password", "密码")
         clickDialogText("连接")
         onMain {
             assertEquals(1, actions.connectCalls)
-            assertEquals("isolated-ui-user", ui.usernameInput.text.toString())
-            assertEquals("isolated-ui-password", ui.passwordInput.text.toString())
+            assertEquals("isolated-ui-user", ui.username)
+            assertEquals("isolated-ui-password", ui.password)
         }
     }
 
     @Test
     fun cancellingLoginLeavesTheBackingAccountUnchanged() {
         onMain {
-            ui.usernameInput.setText("existing-ui-user")
-            ui.passwordInput.setText("existing-ui-password")
+            ui.username = "existing-ui-user"
+            ui.password = "existing-ui-password"
             ui.showLogin()
         }
         setDialogInput("uncommitted-ui-user", "用户名")
         setDialogInput("uncommitted-ui-password", "密码")
         clickDialogText("取消")
         onMain {
-            assertEquals("existing-ui-user", ui.usernameInput.text.toString())
-            assertEquals("existing-ui-password", ui.passwordInput.text.toString())
+            assertEquals("existing-ui-user", ui.username)
+            assertEquals("existing-ui-password", ui.password)
             assertEquals(0, actions.connectCalls)
         }
     }
@@ -142,7 +142,7 @@ class GuardianUiInstrumentedTest {
     fun repeatedConnectedStatusPreservesAccountEditingAndTraffic() {
         onMain {
             ui.render(sites.first(), ConnectionMode.DOMESTIC_DIRECT, true, false)
-            ui.updateSpeed(2_048L, 1_024L, 1_000L)
+            ui.updateSpeed(2_048L, 1_024L)
             ui.showLogin()
         }
         waitForNode { it.text?.toString() == "账户登录" }
@@ -195,6 +195,45 @@ class GuardianUiInstrumentedTest {
         }
     }
 
+    /** 规则有上百条，屏幕上只允许存在看得见的那几行；打字时输入框不能丢焦点。 */
+    @Test
+    fun longRuleListsReuseRowsAndKeepSearchFocus() {
+        clickButton("分流规则")
+        clickButton(ConnectionMode.FOREIGN_DIRECT.label)
+        onMain {
+            assertTrue(hasText("内置 132 条"))
+            assertTrue("too many live views: ${viewTree(root).size}", viewTree(root).size < 120)
+        }
+        lateinit var search: EditText
+        onMain {
+            search = searchInput()
+            assertTrue(search.requestFocus())
+        }
+        instrumentation.sendStringSync("alibaba")
+        instrumentation.waitForIdleSync()
+        onMain {
+            assertEquals("alibaba", search.text.toString())
+            assertTrue("search lost focus while filtering", search.isFocused)
+            assertTrue(hasText("内置 132 条 · 匹配 3 条"))
+            assertTrue(hasText("alibaba.com"))
+            assertFalse(hasText("baidu.com"))
+        }
+    }
+
+    @Test
+    fun buildsPagesOnlyWhenTheyAreOpened() {
+        onMain { assertFalse(viewTree(root).filterIsInstance<TextView>().any { it.text.toString() == "连接与维护" }) }
+        onMain { ui.renderSmart(running = true, canRestore = true) }
+        clickButton("设置")
+        onMain {
+            assertTrue(hasText("取消智能选线"))
+            assertFalse(hasText("恢复常用线路"))
+            ui.renderSmart(running = false, canRestore = true)
+            assertTrue(hasText("ChatGPT / Codex 智能选线"))
+            assertTrue(hasText("恢复常用线路"))
+        }
+    }
+
     @Test
     fun changesSiteAndModeOnlyAfterConfirmation() {
         onMain { ui.chooseSite() }
@@ -222,8 +261,6 @@ class GuardianUiInstrumentedTest {
             actions.smartBusy = true
             ui.chooseSite()
             ui.showLogin()
-            assertNull(ui.usernameInput.parent)
-            assertNull(ui.passwordInput.parent)
             assertNull(actions.changedSite)
             assertEquals(0, actions.connectCalls)
         }
@@ -239,7 +276,7 @@ class GuardianUiInstrumentedTest {
             assertTrue(hasText("已连接"))
             assertTrue(hasText(sites[1].name))
             assertTrue(hasText("默认走 VPN，白名单直连"))
-            ui.updateSpeed(1_536L, 2_048L, 1_000L)
+            ui.updateSpeed(1_536L, 2_048L)
             assertTrue(hasText("↓ 下载\n${String.format(Locale.getDefault(), "%.1f KB/s", 1.5)}"))
             assertTrue(hasText("↑ 上传\n${String.format(Locale.getDefault(), "%.1f KB/s", 2.0)}"))
             val chart = visibleViews().filterIsInstance<TrafficChartView>().single()
@@ -376,8 +413,6 @@ class GuardianUiInstrumentedTest {
         override fun isSmartRunning() = smartBusy
         override fun rules(mode: ConnectionMode) = savedRules[mode].orEmpty()
         override fun saveRules(mode: ConnectionMode, text: String) { saveCalls += 1; savedRules[mode] = text }
-        override fun contact() = Unit
-        override fun updateIpDatabase() = Unit
         override fun exit() = Unit
     }
 }

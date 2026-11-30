@@ -3,15 +3,12 @@ package com.msitools.anyconnectmobile.core
 import java.net.URI
 
 data class SmartHealthRecord(
-    val siteName: String,
     val successes: Int = 0,
     val failures: Int = 0,
     val consecutiveFailures: Int = 0,
     val lastSuccessAtMs: Long = 0L,
     val lastFailureAtMs: Long = 0L,
     val medianMs: Long = 0L,
-    val slowestMs: Long = 0L,
-    val lastSelectedAtMs: Long = 0L,
 ) {
     fun inCooldown(nowMs: Long): Boolean =
         consecutiveFailures > 0 && nowMs - lastFailureAtMs < SmartSelectionPolicy.COOLDOWN_MS

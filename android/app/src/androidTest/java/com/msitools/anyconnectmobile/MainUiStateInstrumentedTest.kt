@@ -12,7 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.msitools.anyconnectmobile.core.ClientPreferences
 import com.msitools.anyconnectmobile.core.ConnectionMode
-import com.msitools.anyconnectmobile.service.AnyConnectVpnService
+import com.msitools.anyconnectmobile.service.VpnState
 import com.msitools.anyconnectmobile.service.VpnStatusHub
 import com.msitools.anyconnectmobile.service.VpnStatusUpdate
 import org.junit.Assert.assertEquals
@@ -39,9 +39,8 @@ class MainUiStateInstrumentedTest {
         assertTrue("Do not run with saved accounts", original.username.isEmpty() && original.password.isEmpty())
         assertFalse("Do not run with active smart selection", original.smartModeActive)
         assertTrue("Do not run with an unfinished smart transaction", prefs.loadSmartTransaction() == null)
-        assertTrue("Do not run with an active connection", original.lastState !in setOf(
-            AnyConnectVpnService.STATE_CONNECTED, AnyConnectVpnService.STATE_STATS, AnyConnectVpnService.STATE_CONNECTING,
-        ))
+        assertTrue("Do not run with an active connection",
+            VpnStatusHub.latest?.state !in setOf(VpnState.CONNECTED, VpnState.CONNECTING))
 
         var activity: MainActivity? = null
         try {
@@ -89,20 +88,22 @@ class MainUiStateInstrumentedTest {
             // Both updates are queued in one main-thread batch so a poll cannot reorder them.
             instrumentation.runOnMainSync {
                 VpnStatusHub.publish(VpnStatusUpdate(
-                    state = AnyConnectVpnService.STATE_STATS,
-                    message = "UI test: queued stats from the old mode",
+                    state = VpnState.CONNECTED,
+                    message = "UI test: late status from the old mode",
                     nodeName = original.siteName,
-                    modeName = ConnectionMode.DOMESTIC_DIRECT.name,
-                    rxBps = 0L,
-                    txBps = 0L,
+                    mode = ConnectionMode.DOMESTIC_DIRECT,
                 ))
                 VpnStatusHub.publish(VpnStatusUpdate(
-                    state = AnyConnectVpnService.STATE_FAILED,
+                    state = VpnState.STATS,
+                    message = "UI test: queued stats from the old mode",
+                    nodeName = original.siteName,
+                    mode = ConnectionMode.DOMESTIC_DIRECT,
+                ))
+                VpnStatusHub.publish(VpnStatusUpdate(
+                    state = VpnState.FAILED,
                     message = "UI test: connection failed after the mode change",
                     nodeName = original.siteName,
-                    modeName = ConnectionMode.FOREIGN_DIRECT.name,
-                    rxBps = 0L,
-                    txBps = 0L,
+                    mode = ConnectionMode.FOREIGN_DIRECT,
                 ))
             }
             instrumentation.waitForIdleSync()
@@ -118,8 +119,7 @@ class MainUiStateInstrumentedTest {
             }
         } finally {
             // Keep all other current values; restore only the original configured mode.
-            val current = prefs.load()
-            prefs.saveRules(current.domesticDirectRules, current.foreignDirectRules, original.mode)
+            prefs.saveMode(original.mode)
             activity?.let { started -> instrumentation.runOnMainSync { started.finish() } }
             instrumentation.waitForIdleSync()
         }

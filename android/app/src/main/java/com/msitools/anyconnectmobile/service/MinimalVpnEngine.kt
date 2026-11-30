@@ -1,6 +1,5 @@
 package com.msitools.anyconnectmobile.service
 
-import android.annotation.TargetApi
 import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.Network
@@ -16,10 +15,14 @@ import com.msitools.anyconnectmobile.core.RouteRuleParser
 import com.msitools.anyconnectmobile.core.VpnRoutePlanner
 import java.io.Closeable
 import java.net.Inet4Address
-import java.net.Inet6Address
 import java.net.InetAddress
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.infradead.libopenconnect.LibOpenConnect
 
 data class RoutingConfig(
@@ -32,9 +35,21 @@ data class VpnTrafficStats(
     val txBytes: Long,
 )
 
+/** 引擎对外的通知；在引擎的主循环线程或刷新线程上回调。 */
+interface VpnEngineListener {
+    /** 隧道接口已建立，参数是它的地址。 */
+    fun onTunInstalled(addresses: Set<InetAddress>)
+    fun onConnected()
+    fun onStats(stats: VpnTrafficStats)
+}
+
+/** 一次连接用一个实例；[connect] 占住调用线程直到隧道结束。 */
 class MinimalVpnEngine(
     private val service: VpnService,
 ) {
+    @Volatile
+    private var cancelled = false
+
     @Volatile
     private var activeClient: AndroidOpenConnectClient? = null
 
@@ -43,24 +58,18 @@ class MinimalVpnEngine(
         username: String,
         password: String,
         routingConfig: RoutingConfig,
-        onConnected: () -> Unit,
-        onStats: (VpnTrafficStats) -> Unit,
+        listener: VpnEngineListener,
     ) {
         require(server.startsWith("https://")) { "server must be https" }
         require(username.isNotBlank()) { "username is blank" }
         require(password.isNotEmpty()) { "password is empty" }
-        OpenConnectLibrary.load()
-        val client = AndroidOpenConnectClient(
-            service = service,
-            username = username,
-            password = password,
-            routingConfig = routingConfig,
-            onStats = onStats,
-            onTunnelEstablished = onConnected,
-        )
+        OpenConnectInfo.load()
+        val client = AndroidOpenConnectClient(service, username, password, routingConfig, listener)
         activeClient = client
         var statsTicker: Thread? = null
         try {
+            // 取消可能发生在 client 登记之前，那时没有对象可以通知。
+            if (cancelled) return
             client.setProtocol("anyconnect")
             client.setReportedOS("win")
             client.setVersionString("2.2.0133")
@@ -71,72 +80,29 @@ class MinimalVpnEngine(
             check(cookieResult == 0) { "OpenConnect authentication failed: $cookieResult" }
             check(client.makeCSTPConnection() == 0) { "OpenConnect CSTP connection failed" }
             check(client.setupDTLS(60) == 0) { "OpenConnect DTLS setup failed" }
-            statsTicker = kotlin.concurrent.thread(name = "anyconnect-mobile-stats") {
-                if (!client.awaitFinalRoutes()) return@thread
-                while (!Thread.currentThread().isInterrupted) {
-                    client.requestStats()
-                    try {
-                        Thread.sleep(1000)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                    }
-                }
-            }
-            var mainloopResult: Int
-            while (true) {
-                mainloopResult = client.mainloop(
-                    NATIVE_RECONNECT_TIMEOUT_SECONDS,
-                    LibOpenConnect.RECONNECT_INTERVAL_MIN,
-                )
-                val switchRequest = client.takePendingTunSwitch() ?: break
-                if (mainloopResult != 0) {
-                    val failure = DnsRuleRefreshException(
-                        "OpenConnect exited with $mainloopResult before the VPN route table could be refreshed",
-                    )
-                    client.failTunSwitch(switchRequest, failure)
-                    throw failure
-                }
-                client.applyTunSwitch(switchRequest)
-            }
-            client.tunSetupFailure()?.let { failure ->
-                throw IllegalStateException("Android VPN interface setup failed: ${failure.message}", failure)
-            }
-            client.routeRefreshFailure()?.let { failure ->
-                throw failure
-            }
-            if (!client.isCanceled()) {
-                throw IllegalStateException("VPN tunnel ended unexpectedly: $mainloopResult")
-            }
+            statsTicker = thread(name = "anyconnect-mobile-stats") { client.reportStatsWhileObserved() }
+            val mainloopResult = client.mainloop(
+                NATIVE_RECONNECT_TIMEOUT_SECONDS,
+                LibOpenConnect.RECONNECT_INTERVAL_MIN,
+            )
+            client.failure?.let { throw it }
+            check(client.isCanceled) { "VPN tunnel ended unexpectedly: $mainloopResult" }
         } finally {
+            activeClient = null
             statsTicker?.interrupt()
-            if (activeClient === client) activeClient = null
+            // 断开时本线程已经被打断，收尾里不能有任何会被打断的等待，否则隧道接口关不掉。
             client.close()
         }
     }
 
+    /** 可从任意线程调用，立即返回；收尾在 [connect] 所在线程完成。 */
     fun cancel() {
+        cancelled = true
         activeClient?.stop()
     }
 
-    fun protect(fd: Int): Boolean = service.protect(fd)
-
-    companion object {
-        private const val NATIVE_RECONNECT_TIMEOUT_SECONDS = 30
-    }
-}
-
-private object OpenConnectLibrary {
-    @Volatile
-    private var loaded = false
-
-    fun load() {
-        if (loaded) return
-        synchronized(this) {
-            if (!loaded) {
-                System.loadLibrary("openconnect")
-                loaded = true
-            }
-        }
+    private companion object {
+        const val NATIVE_RECONNECT_TIMEOUT_SECONDS = 30
     }
 }
 
@@ -150,12 +116,10 @@ private data class TunConfiguration(
     val dnsServers: List<InetAddress>,
     val mtu: Int,
 ) {
-    val families: Set<IpFamily>
-        get() = addresses.mapTo(linkedSetOf()) { IpFamily.from(it.address) }
-
-    fun routeDnsServer(): InetAddress =
-        dnsServers.firstOrNull { IpFamily.from(it) in families }
-            ?: error("VPN did not provide a DNS server reachable through its address families")
+    val families: Set<IpFamily> = addresses.mapTo(linkedSetOf()) { IpFamily.from(it.address) }
+    val localAddresses: Set<InetAddress> = addresses.mapTo(linkedSetOf()) { it.address }
+    val tunnelRoutes: List<IpCidr> =
+        dnsServers.map(IpCidr::from) + addresses.map { IpCidr.from(it.address, it.prefixLength) }
 }
 
 private data class RouteRuleSet(
@@ -163,13 +127,8 @@ private data class RouteRuleSet(
     val hostNames: List<String>,
 )
 
-private class TunSwitchRequest(
-    val routes: List<IpCidr>,
-) {
-    val completed = CountDownLatch(1)
-
-    @Volatile
-    var failure: Throwable? = null
+private class TunSwitch(val routes: Set<IpCidr>) {
+    val done = CompletableFuture<Unit>()
 }
 
 private class AndroidOpenConnectClient(
@@ -177,29 +136,30 @@ private class AndroidOpenConnectClient(
     private val username: String,
     private val password: String,
     private val routingConfig: RoutingConfig,
-    private val onStats: (VpnTrafficStats) -> Unit,
-    private val onTunnelEstablished: () -> Unit,
+    private val listener: VpnEngineListener,
 ) : LibOpenConnect("AnyConnect Mobile/0.1"), Closeable {
-    private var tunFd: android.os.ParcelFileDescriptor? = null
-    private var nativeTunFd: Int? = null
+    private var tun: ParcelFileDescriptor? = null
+    private val retiredTun = AtomicReference<ParcelFileDescriptor?>()
+    private var tunConfiguration: TunConfiguration? = null
     private var selectedAuthgroup: String? = null
-    @Volatile
-    private var setupFailure: Throwable? = null
-    @Volatile
-    private var refreshFailure: DnsRuleRefreshException? = null
-    @Volatile
     private var routeRefreshThread: Thread? = null
+    private val pendingSwitch = AtomicReference<TunSwitch?>()
+    private val finalRoutesSettled = CountDownLatch(1)
+
     @Volatile
-    private var activeResolver: VpnDnsRuleResolver? = null
-    private val switchLock = Any()
-    private var pendingTunSwitch: TunSwitchRequest? = null
-    private val finalRoutesReady = CountDownLatch(1)
-    @Volatile
-    private var finalRoutesInstalled = false
-    @Volatile
-    private var currentResolvedRoutes: List<IpCidr> = emptyList()
+    private var installedRoutes: Set<IpCidr>? = null
+
     @Volatile
     private var stopping = false
+
+    /** 让隧道结束的原因；正常取消时为 null。 */
+    @Volatile
+    var failure: Throwable? = null
+        private set
+
+    /** 保护原生对象的生死：统计、刷新和主线程都会叫它，释放之后就不能再碰。 */
+    private val nativeLock = Any()
+    private var nativeReleased = false
 
     override fun onProcessAuthForm(authForm: AuthForm): Int {
         logAuthForm(authForm)
@@ -272,92 +232,77 @@ private class AndroidOpenConnectClient(
         }
     }
 
+    /** 在主循环线程上回调，是运行中唯一能安全更换 TUN 的时机，不需要暂停隧道再重连。 */
     override fun onStatsUpdate(stats: VPNStats) {
-        onStats(VpnTrafficStats(rxBytes = stats.rxBytes, txBytes = stats.txBytes))
+        pendingSwitch.getAndSet(null)?.let(::applyTunSwitch)
+        listener.onStats(VpnTrafficStats(rxBytes = stats.rxBytes, txBytes = stats.txBytes))
     }
 
     override fun onSetupTun() {
         try {
             val configuration = readTunConfiguration()
+            tunConfiguration = configuration
             val rules = parseRouteRules()
             if (rules.hostNames.isEmpty()) {
                 installTun(configuration, rules.staticRoutes, "final static")
-                markFinalRoutesInstalled(rules.staticRoutes)
+                markFinalRoutesInstalled(rules.staticRoutes.toSet())
             } else {
                 installTun(configuration, emptyList(), "VPN DNS bootstrap")
                 startRouteRefresh(configuration, rules)
             }
-            setupFailure = null
-        } catch (failure: Throwable) {
-            setupFailure = failure
-            finalRoutesReady.countDown()
-            android.util.Log.e(TAG, "Android VPN interface setup failed", failure)
-            cancel()
+        } catch (cause: Throwable) {
+            android.util.Log.e(TAG, "Android VPN interface setup failed", cause)
+            fail(IllegalStateException("Android VPN interface setup failed: ${cause.message}", cause))
         }
     }
 
-    fun tunSetupFailure(): Throwable? = setupFailure
-
-    fun routeRefreshFailure(): DnsRuleRefreshException? = refreshFailure
-
-    fun awaitFinalRoutes(): Boolean {
-        return try {
-            finalRoutesReady.await()
-            finalRoutesInstalled && !Thread.currentThread().isInterrupted
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
-    }
-
-    fun takePendingTunSwitch(): TunSwitchRequest? = synchronized(switchLock) {
-        pendingTunSwitch.also { pendingTunSwitch = null }
-    }
-
-    fun applyTunSwitch(request: TunSwitchRequest) {
+    /** 连上之后每秒向主循环要一次统计；没有界面在看时停在原地等。 */
+    fun reportStatsWhileObserved() {
         try {
-            if (stopping || isCanceled()) throw InterruptedException("VPN connection was stopped")
-            val configuration = activeTunConfiguration
-                ?: throw DnsRuleRefreshException("VPN configuration disappeared during route refresh")
-            installTun(configuration, request.routes, "refreshed final")
-            currentResolvedRoutes = request.routes
-            markFinalRoutesInstalled(request.routes)
-        } catch (failure: Throwable) {
-            val wrapped = failure.asRouteRefreshFailure()
-            refreshFailure = wrapped
-            request.failure = wrapped
-            finalRoutesReady.countDown()
-            cancel()
-            throw wrapped
-        } finally {
-            request.completed.countDown()
+            finalRoutesSettled.await()
+            while (installedRoutes != null && !stopping) {
+                VpnStatusHub.awaitListener()
+                wakeMainloop()
+                Thread.sleep(STATS_INTERVAL_MS)
+            }
+        } catch (_: InterruptedException) {
+            // 隧道结束时由 connect() 打断。
         }
     }
 
-    fun failTunSwitch(request: TunSwitchRequest, failure: DnsRuleRefreshException) {
-        refreshFailure = failure
-        request.failure = failure
-        request.completed.countDown()
-        finalRoutesReady.countDown()
-        cancel()
-    }
-
+    /** 只发信号不等待，可以在主线程调用。 */
     fun stop() {
         stopping = true
-        synchronized(switchLock) {
-            pendingTunSwitch?.let { request ->
-                request.failure = InterruptedException("VPN connection was stopped")
-                request.completed.countDown()
-            }
-            pendingTunSwitch = null
-        }
-        finalRoutesReady.countDown()
-        cancel()
-        stopRouteRefresh()
+        cancelNative()
+        routeRefreshThread?.interrupt()
     }
 
-    @Volatile
-    private var activeTunConfiguration: TunConfiguration? = null
+    override fun close() {
+        stopping = true
+        routeRefreshThread?.interrupt()
+        finalRoutesSettled.countDown()
+        tun?.close()
+        tun = null
+        retiredTun.getAndSet(null)?.close()
+        synchronized(nativeLock) {
+            nativeReleased = true
+            destroy()
+        }
+    }
+
+    private fun wakeMainloop() = synchronized(nativeLock) {
+        if (!nativeReleased) requestStats()
+    }
+
+    private fun cancelNative() = synchronized(nativeLock) {
+        if (!nativeReleased) cancel()
+    }
+
+    private fun fail(cause: Throwable) {
+        if (failure == null) failure = cause
+        finalRoutesSettled.countDown()
+        cancelNative()
+    }
 
     private fun readTunConfiguration(): TunConfiguration {
         val info = getIPInfo()
@@ -384,45 +329,41 @@ private class AndroidOpenConnectClient(
             value?.takeIf(String::isNotBlank)?.let(InetAddress::getByName)
         }.distinct()
         require(dnsServers.isNotEmpty()) { "VPN did not provide a DNS server" }
-        return TunConfiguration(
-            addresses = addresses,
-            dnsServers = dnsServers,
-            mtu = info.MTU,
-        ).also { activeTunConfiguration = it }
+        return TunConfiguration(addresses, dnsServers, info.MTU).also { configuration ->
+            check(dnsServers.any { IpFamily.from(it) in configuration.families }) {
+                "VPN did not provide a DNS server reachable through its address families"
+            }
+        }
     }
 
     private fun parseRouteRules(): RouteRuleSet {
-        val parsedRules = RouteRuleParser.parse(routingConfig.rawRules)
-        val staticRoutes = parsedRules.filterNot { it.isHost }.map { rule ->
-            val address = InetAddress.getByName(rule.value)
-            IpCidr.from(address, rule.prefixLength ?: defaultPrefix(address))
-        }.distinct()
-        val hostNames = parsedRules.filter { it.isHost }
-            .map { it.value }
-            .distinct()
-        return RouteRuleSet(staticRoutes, hostNames)
+        val (hosts, addresses) = RouteRuleParser.parse(routingConfig.rawRules).partition { it.isHost }
+        return RouteRuleSet(
+            staticRoutes = addresses.map { rule ->
+                val address = InetAddress.getByName(rule.value)
+                IpCidr.from(address, rule.prefixLength ?: IpFamily.from(address).bitCount)
+            }.distinct(),
+            hostNames = hosts.map { it.value }.distinct(),
+        )
     }
 
     private fun installTun(
         configuration: TunConfiguration,
-        resolvedRoutes: List<IpCidr>,
+        resolvedRoutes: Collection<IpCidr>,
         stage: String,
     ) {
-        val builder = service.Builder()
-            .setSession("AnyConnect")
-            .setBlocking(true)
-        configuration.addresses.forEach { address ->
-            builder.addAddress(address.address, address.prefixLength)
-        }
+        val builder = service.Builder().setSession("AnyConnect")
+        // 接口地址一律按单个地址配置，服务器给的网段放进路由，去向不变。带着网段掩码配置时，系统会
+        // 把地址先删再加，顺手掐断这个地址上的全部连接：每换一次路由表，下载和聊天都断一次。
+        configuration.addresses.forEach { builder.addAddress(it.address, IpFamily.from(it.address).bitCount) }
         configuration.dnsServers.forEach(builder::addDnsServer)
         if (configuration.mtu > 0) builder.setMtu(configuration.mtu)
 
-        val dnsRoutes = configuration.dnsServers.map(IpCidr::from)
         val plan = VpnRoutePlanner.create(
             mode = routingConfig.mode,
             families = configuration.families,
             resolvedRules = resolvedRoutes,
-            dnsRoutes = dnsRoutes,
+            tunnelRoutes = configuration.tunnelRoutes,
             sdkInt = Build.VERSION.SDK_INT,
         )
         check(plan.includes.isNotEmpty()) {
@@ -430,26 +371,19 @@ private class AndroidOpenConnectClient(
         }
         plan.includes.forEach { builder.addRoute(it.address(), it.prefixLength) }
         if (Build.VERSION.SDK_INT >= 33) {
-            plan.excludes.forEach { addExcludedRoute(builder, it) }
+            plan.excludes.forEach { builder.excludeRoute(IpPrefix(it.address(), it.prefixLength)) }
         }
 
         val established = builder.establish() ?: error("VpnService.Builder.establish returned null")
-        val nativeFd = ParcelFileDescriptor.dup(established.fileDescriptor).detachFd()
         try {
-            check(setupTunFD(nativeFd) == 0) { "openconnect_setup_tun_fd failed during $stage" }
-        } catch (failure: Throwable) {
-            runCatching { ParcelFileDescriptor.adoptFd(nativeFd).close() }
+            check(setupTunFD(established.fd) == 0) { "openconnect_setup_tun_fd failed during $stage" }
+        } catch (cause: Throwable) {
             established.close()
-            throw failure
+            throw cause
         }
-        val previous = tunFd
-        val previousNative = nativeTunFd
-        tunFd = established
-        nativeTunFd = nativeFd
-        previousNative?.let { fd ->
-            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-        }
-        previous?.close()
+        retiredTun.getAndSet(tun)?.close()
+        tun = established
+        listener.onTunInstalled(configuration.localAddresses)
         android.util.Log.i(
             TAG,
             "Installed $stage TUN with ${plan.includes.size} VPN routes and " +
@@ -463,145 +397,122 @@ private class AndroidOpenConnectClient(
         rules: RouteRuleSet,
     ) {
         check(routeRefreshThread == null) { "VPN route refresh thread already exists" }
-        routeRefreshThread = kotlin.concurrent.thread(name = "anyconnect-mobile-route-refresh") {
-            refreshRouteLoop(configuration, rules)
+        routeRefreshThread = thread(name = "anyconnect-mobile-route-refresh") {
+            try {
+                refreshRoutes(configuration, rules)
+            } catch (_: InterruptedException) {
+                // 断开或换线路时由 stop()/close() 打断。
+            } catch (cause: Throwable) {
+                if (!stopping) {
+                    android.util.Log.e(TAG, "VPN DNS route refresh failed; stopping tunnel", cause)
+                    fail(
+                        cause as? DnsRuleRefreshException
+                            ?: DnsRuleRefreshException("VPN DNS route refresh failed: ${cause.message}", cause),
+                    )
+                }
+            }
         }
     }
 
-    private fun refreshRouteLoop(
-        configuration: TunConfiguration,
-        rules: RouteRuleSet,
-    ) {
-        val routeExpirations = mutableMapOf<IpCidr, Long>()
-        try {
-            while (!Thread.currentThread().isInterrupted && !isCanceled()) {
-                val network = awaitVpnNetwork(configuration)
-                android.util.Log.i(
-                    TAG,
-                    "VPN network $network is ready; resolving route hosts through Android DnsResolver",
-                )
-                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "VPN DNS route refresh requires Android 10 or newer"
-                }
-                val resolver = VpnDnsRuleResolver(network, configuration.routeDnsServer())
-                activeResolver = resolver
-                val snapshot = try {
-                    resolver.resolve(rules.hostNames, configuration.families)
-                } finally {
-                    if (activeResolver === resolver) activeResolver = null
-                    resolver.close()
-                }
-                check(snapshot.routes.isNotEmpty()) {
-                    "VPN DNS returned no usable addresses for ${rules.hostNames.size} route hosts"
-                }
-                val nowMillis = SystemClock.elapsedRealtime()
-                snapshot.routeTtlSeconds.forEach { (route, ttlSeconds) ->
-                    routeExpirations[route] = DnsRefreshPolicy.expirationMillis(nowMillis, ttlSeconds)
-                }
-                routeExpirations.entries.removeAll { (_, expiresAtMillis) ->
-                    expiresAtMillis <= nowMillis
-                }
-                val routes = (rules.staticRoutes + routeExpirations.keys).distinct()
-                if (!finalRoutesInstalled || routes.toSet() != currentResolvedRoutes.toSet()) {
-                    requestTunSwitch(routes)
-                }
-                sleepUntilNextRefresh(DnsRefreshPolicy.delayMillis(snapshot.minimumTtlSeconds))
+    private fun refreshRoutes(configuration: TunConfiguration, rules: RouteRuleSet) {
+        val table = DnsRouteTable(
+            queries = rules.hostNames.flatMap { host -> configuration.families.map { DnsQuery(host, it.recordType()) } },
+            pace = DnsRefreshPace.of(routingConfig.mode, Build.VERSION.SDK_INT),
+        )
+        var failingSinceMs: Long? = null
+        while (!stopping) {
+            val result = resolve(configuration, table.due(SystemClock.elapsedRealtime()))
+            val nowMs = SystemClock.elapsedRealtime()
+            table.record(nowMs, result.answers)
+            if (result.failure == null) {
+                failingSinceMs = null
+            } else {
+                val since = failingSinceMs ?: nowMs.also { failingSinceMs = it }
+                // 首次解析必须全部成功；连上之后先给隧道自己的断线重连留足时间，
+                // 免得几十秒的断网被当成 DNS 故障，把本来能自动恢复的连接判死。
+                if (installedRoutes == null || nowMs - since >= REFRESH_GRACE_MS) throw result.failure
+                android.util.Log.w(TAG, "VPN DNS refresh incomplete, retrying: ${result.failure.message}")
             }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } catch (failure: Throwable) {
-            if (!stopping && !isCanceled()) reportRouteRefreshFailure(failure)
+            val resolved = table.routes()
+            check(resolved.isNotEmpty()) {
+                "VPN DNS returned no usable addresses for ${rules.hostNames.size} route hosts"
+            }
+            val routes = resolved + rules.staticRoutes
+            // 只有出现新地址才值得重装路由表；多留着的旧地址不碍事。
+            if (installedRoutes?.containsAll(routes) != true) switchTun(configuration, routes)
+            Thread.sleep(
+                if (failingSinceMs == null) table.delayUntilNextRefresh(nowMs) else REFRESH_RETRY_MS,
+            )
         }
     }
+
+    private fun resolve(configuration: TunConfiguration, queries: List<DnsQuery>): DnsBatchResult =
+        try {
+            VpnDnsRuleResolver(AndroidDnsTransport(awaitVpnNetwork(configuration))).resolve(queries)
+        } catch (failure: DnsRuleRefreshException) {
+            DnsBatchResult(emptyMap(), failure)
+        }
 
     private fun awaitVpnNetwork(configuration: TunConfiguration): Network {
         val connectivity = service.getSystemService(ConnectivityManager::class.java)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(VPN_NETWORK_READY_TIMEOUT_SECONDS)
-        while (!Thread.currentThread().isInterrupted && !isCanceled()) {
-            connectivity.allNetworks.firstOrNull { network ->
-                val capabilities = connectivity.getNetworkCapabilities(network)
-                val properties = connectivity.getLinkProperties(network)
-                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
-                    properties?.linkAddresses?.any { link ->
-                        configuration.addresses.any { it.address == link.address }
-                    } == true
-            }?.let { return it }
-            if (System.nanoTime() >= deadline) {
+        val deadlineMs = SystemClock.elapsedRealtime() + VPN_NETWORK_READY_TIMEOUT_MS
+        while (true) {
+            connectivity.vpnNetworkOf(configuration.localAddresses)?.let { return it }
+            if (SystemClock.elapsedRealtime() >= deadlineMs) {
                 throw DnsRuleRefreshException(
-                    "Android did not expose the bootstrap VPN network within " +
-                        "$VPN_NETWORK_READY_TIMEOUT_SECONDS seconds",
+                    "Android did not expose the VPN network within ${VPN_NETWORK_READY_TIMEOUT_MS / 1000} seconds",
                 )
             }
             Thread.sleep(VPN_NETWORK_POLL_MS)
         }
-        throw InterruptedException("VPN route refresh was stopped")
     }
 
-    private fun requestTunSwitch(routes: List<IpCidr>) {
-        val request = TunSwitchRequest(routes)
-        synchronized(switchLock) {
-            check(pendingTunSwitch == null) { "A VPN route-table switch is already pending" }
-            pendingTunSwitch = request
+    /** 把新路由交给主循环线程安装，等系统真正换到新接口，再关掉旧接口。 */
+    private fun switchTun(configuration: TunConfiguration, routes: Set<IpCidr>) {
+        val oldInterface = vpnInterfaceName(configuration)
+        val request = TunSwitch(routes)
+        pendingSwitch.set(request)
+        wakeMainloop()
+        try {
+            request.done.get(TUN_SWITCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
+        } catch (_: TimeoutException) {
+            throw DnsRuleRefreshException("Timed out while switching the Android VPN route table")
         }
-        android.util.Log.i(TAG, "Pausing OpenConnect to apply ${routes.size} VPN DNS route mappings")
-        pause()
-        if (!request.completed.await(TUN_SWITCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            synchronized(switchLock) {
-                if (pendingTunSwitch === request) pendingTunSwitch = null
-            }
-            throw DnsRuleRefreshException(
-                "Timed out while switching the Android VPN route table",
-            )
+        val deadlineMs = SystemClock.elapsedRealtime() + HANDOVER_TIMEOUT_MS
+        while (vpnInterfaceName(configuration) == oldInterface && SystemClock.elapsedRealtime() < deadlineMs) {
+            Thread.sleep(VPN_NETWORK_POLL_MS)
         }
-        request.failure?.let { throw it }
+        markFinalRoutesInstalled(routes)
+        // 旧接口关早了，系统会把这个地址上正在进行的连接全部掐断；等新接口在系统里登记好。
+        Thread.sleep(HANDOVER_SETTLE_MS)
+        retiredTun.getAndSet(null)?.close()
     }
 
-    private fun sleepUntilNextRefresh(delayMillis: Long) {
-        android.util.Log.i(TAG, "VPN DNS routes will refresh in ${delayMillis / 1000} seconds")
-        Thread.sleep(delayMillis)
+    private fun vpnInterfaceName(configuration: TunConfiguration): String? {
+        val connectivity = service.getSystemService(ConnectivityManager::class.java)
+        return connectivity.vpnNetworkOf(configuration.localAddresses)
+            ?.let(connectivity::getLinkProperties)?.interfaceName
     }
 
-    private fun markFinalRoutesInstalled(routes: List<IpCidr>) {
-        currentResolvedRoutes = routes
-        if (finalRoutesInstalled) return
-        synchronized(finalRoutesReady) {
-            if (finalRoutesInstalled) return
-            finalRoutesInstalled = true
-            finalRoutesReady.countDown()
-            onTunnelEstablished()
+    private fun applyTunSwitch(request: TunSwitch) {
+        try {
+            installTun(requireNotNull(tunConfiguration), request.routes, "refreshed final")
+            request.done.complete(Unit)
+        } catch (cause: Throwable) {
+            request.done.completeExceptionally(cause)
         }
     }
 
-    private fun reportRouteRefreshFailure(failure: Throwable) {
-        val wrapped = failure.asRouteRefreshFailure()
-        refreshFailure = wrapped
-        finalRoutesReady.countDown()
-        android.util.Log.e(TAG, "VPN DNS route refresh failed; stopping tunnel", wrapped)
-        cancel()
-    }
-
-    private fun Throwable.asRouteRefreshFailure(): DnsRuleRefreshException =
-        this as? DnsRuleRefreshException
-            ?: DnsRuleRefreshException("VPN DNS route refresh failed", this)
-
-    private fun stopRouteRefresh() {
-        activeResolver?.close()
-        activeResolver = null
-        routeRefreshThread?.let { thread ->
-            thread.interrupt()
-            if (thread !== Thread.currentThread()) {
-                runCatching { thread.join(ROUTE_THREAD_JOIN_TIMEOUT_MS) }
-            }
+    private fun markFinalRoutesInstalled(routes: Set<IpCidr>) {
+        val first = installedRoutes == null
+        installedRoutes = routes
+        if (first) {
+            finalRoutesSettled.countDown()
+            listener.onConnected()
         }
-        routeRefreshThread = null
     }
-
-    @TargetApi(33)
-    private fun addExcludedRoute(builder: VpnService.Builder, route: IpCidr) {
-        builder.excludeRoute(IpPrefix(route.address(), route.prefixLength))
-    }
-
-    private fun defaultPrefix(address: InetAddress): Int = IpFamily.from(address).bitCount
 
     private fun chooseAuthgroup(authForm: AuthForm): String? {
         val authgroup = authForm.authgroupOpt ?: return null
@@ -612,11 +523,7 @@ private class AndroidOpenConnectClient(
             return authgroup.choices[selectedIndex].name
         }
 
-        if (authgroup.choices.size == 1) {
-            return authgroup.choices.first().name
-        }
-
-        return null
+        return authgroup.choices.singleOrNull()?.name
     }
 
     private fun logAuthForm(authForm: AuthForm) {
@@ -653,37 +560,44 @@ private class AndroidOpenConnectClient(
         else -> "UNKNOWN($type)"
     }
 
-    override fun close() {
-        stopping = true
-        stopRouteRefresh()
-        finalRoutesReady.countDown()
-        nativeTunFd?.let { fd ->
-            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-        }
-        nativeTunFd = null
-        tunFd?.close()
-        tunFd = null
-        destroy()
-    }
-
     private fun ipv4PrefixLength(mask: String): Int {
         val address = InetAddress.getByName(mask)
         require(address is Inet4Address) { "invalid IPv4 netmask: $mask" }
-        return address.address.sumOf { byte -> Integer.bitCount(byte.toInt() and 0xff) }
+        return address.prefixBits()
     }
 
     private fun ipv6PrefixLength(mask: String?): Int {
         if (mask.isNullOrBlank()) return 64
         mask.toIntOrNull()?.let { return it.coerceIn(0, 128) }
-        val address = InetAddress.getByName(mask)
-        return address.address.sumOf { byte -> Integer.bitCount(byte.toInt() and 0xff) }
+        return InetAddress.getByName(mask).prefixBits()
+    }
+
+    private fun InetAddress.prefixBits(): Int = address.sumOf { Integer.bitCount(it.toInt() and 0xff) }
+
+    private fun IpFamily.recordType(): DnsRecordType = when (this) {
+        IpFamily.IPV4 -> DnsRecordType.A
+        IpFamily.IPV6 -> DnsRecordType.AAAA
     }
 
     companion object {
         private const val TAG = "AnyConnectOpenConnect"
-        private const val VPN_NETWORK_READY_TIMEOUT_SECONDS = 15L
-        private const val VPN_NETWORK_POLL_MS = 100L
+        private const val STATS_INTERVAL_MS = 1_000L
+        private const val VPN_NETWORK_READY_TIMEOUT_MS = 15_000L
+        private const val VPN_NETWORK_POLL_MS = 25L
         private const val TUN_SWITCH_TIMEOUT_SECONDS = 30L
-        private const val ROUTE_THREAD_JOIN_TIMEOUT_MS = 2_000L
+        private const val HANDOVER_TIMEOUT_MS = 3_000L
+        private const val HANDOVER_SETTLE_MS = 1_000L
+
+        // 覆盖引擎自己的死链检测（约 60 秒）加 30 秒重连；之后仍解析不了才算 DNS 故障。
+        private const val REFRESH_GRACE_MS = 120_000L
+        private const val REFRESH_RETRY_MS = 2_000L
     }
 }
+
+/** 地址属于 [addresses] 的 VPN 网络；按地址认，不会把别的 VPN 当成自己的。 */
+@Suppress("DEPRECATION")
+internal fun ConnectivityManager.vpnNetworkOf(addresses: Set<InetAddress>): Network? =
+    allNetworks.firstOrNull { network ->
+        getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+            getLinkProperties(network)?.linkAddresses?.any { it.address in addresses } == true
+    }

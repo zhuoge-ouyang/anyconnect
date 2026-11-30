@@ -176,10 +176,7 @@ object BuiltInWhitelist {
         ConnectionMode.FOREIGN_DIRECT -> domesticDirectDomains
     }
 
-    fun displayText(mode: ConnectionMode): String = domainsFor(mode).joinToString("\n")
-
-    fun effectiveRules(mode: ConnectionMode, customRules: String): String {
-        val combined = domainsFor(mode).joinToString("\n") + "\n" + customRules
-        return WhitelistRuleExpander.expand(combined).joinToString("\n")
-    }
+    /** 实际生效的全部规则：内置加自定义，别名已展开、已去重。 */
+    fun effectiveRules(mode: ConnectionMode, customRules: String): List<String> =
+        WhitelistRuleExpander.expand(domainsFor(mode).joinToString("\n") + "\n" + customRules)
 }

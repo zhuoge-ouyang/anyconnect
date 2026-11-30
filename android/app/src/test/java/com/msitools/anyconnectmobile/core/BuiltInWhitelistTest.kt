@@ -28,19 +28,10 @@ class BuiltInWhitelistTest {
         val rules = BuiltInWhitelist.effectiveRules(
             ConnectionMode.DOMESTIC_DIRECT,
             "chatgpt.com\nexample.com",
-        ).lineSequence().toList()
+        )
 
         assertEquals(1, rules.count { it == "chatgpt.com" })
+        assertEquals(rules.distinct(), rules)
         assertTrue("example.com" in rules)
-    }
-
-    @Test
-    fun exposesEveryBuiltInRuleForTheViewer() {
-        for (mode in ConnectionMode.entriesForUi) {
-            assertEquals(
-                BuiltInWhitelist.domainsFor(mode),
-                BuiltInWhitelist.displayText(mode).lines(),
-            )
-        }
     }
 }
