@@ -49,8 +49,8 @@ type Options struct {
 	SplitMode           string
 	SingBoxLogLevel     string
 	ISPProxy            *ISPProxyOptions
-	// LocalDNSServer 固定“本地 DNS”服务器。留空时用本机网卡上 DHCP 下发的
-	// 第一个 IPv4 DNS，探测不到才回退到 114.114.114.114。
+	// LocalDNSServer 固定“本地 DNS”服务器（走 UDP，适用于公司内网自建 DNS）。
+	// 留空时默认使用内置加密公共 DNS（https://223.5.5.5/dns-query）。
 	LocalDNSServer string
 }
 
@@ -1061,8 +1061,8 @@ type ConfigOptions struct {
 	LogLevel       string
 	SplitEnabled   bool
 	ISPProxy       *ISPProxyOptions
-	// LocalDNSServer 是本地 DNS 的服务器地址；留空时用内置回退值
-	// 114.114.114.114（见 defaultLocalDNSServer）。
+	// LocalDNSServer 是自定义本地 UDP DNS 地址；留空时使用内置加密公共 DNS
+	// （https://223.5.5.5/dns-query，见 defaultLocalDNSServer）。
 	LocalDNSServer string
 }
 
@@ -1190,23 +1190,30 @@ func BuildSingBoxConfig(opts ConfigOptions) ([]byte, error) {
 	}
 	// Build DNS configuration
 	localDNS := strings.TrimSpace(opts.LocalDNSServer)
-	if localDNS == "" {
-		localDNS = defaultLocalDNSServer
+	localDNSServer := map[string]any{
+		"type":   defaultLocalDNSType,
+		"tag":    "dns-local",
+		"server": defaultLocalDNSServer,
+		"detour": "direct-local",
+	}
+	if localDNS != "" {
+		localDNSServer = map[string]any{
+			"type":   "udp",
+			"tag":    "dns-local",
+			"server": localDNS,
+			"detour": "direct-local",
+		}
 	}
 	dnsServers := []map[string]any{
 		{
 			"type": "tls", "tag": "dns-vpn", "server": "8.8.8.8", "detour": "vpn-direct",
 		},
-		{
-			"type": "udp", "tag": "dns-local", "server": localDNS, "detour": "direct-local",
-		},
+		localDNSServer,
 	}
-	// The new DNS server format takes query strategy from rule actions or the
-	// DNS default, not the server. Keep VPN queries IPv4-only for this IPv4 TUN.
-	dnsStrategy := "prefer_ipv4"
-	if dnsFinal == "dns-vpn" {
-		dnsStrategy = "ipv4_only"
-	}
+	// The TUN inbound only configures IPv4 with strict_route enabled, so Windows
+	// WFP blocks outbound IPv6 sockets while TUN is active. Keep DNS IPv4-only
+	// across both split modes so apps never receive unreachable AAAA records.
+	dnsStrategy := "ipv4_only"
 	dnsConfig := map[string]any{
 		"servers":  dnsServers,
 		"final":    dnsFinal,

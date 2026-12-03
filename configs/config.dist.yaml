@@ -8,8 +8,8 @@ split_tunnel_enabled: true
 traffic_backend: "auto"
 openconnect_path: ""
 sing_box_path: ""
-# 本地 DNS（国内直连、国内域名使用）。留空 = 自动使用本机网卡上 DHCP 下发的 IPv4 DNS，
-# 探测不到才回退到 114.114.114.114。可填死固定值，例如 "223.5.5.5"。
+# 本地 DNS（国内直连、国内域名使用）。留空 = 默认使用阿里加密公共 DNS（223.5.5.5 DoH）；
+# 如公司内网必须用自建 DNS，可填具体 IPv4 地址（走 UDP），例如 "10.0.0.53"。
 local_dns_server: ""
 isp_proxy:
   enabled: false
@@ -73,7 +73,7 @@ domestic_domain_exceptions:
   - "bilivideo.com"
   - "hdslb.com"
   - "b23.tv"
-  # 淘宝/天猫/闲鱼/阿里电商
+  # 淘宝/天猫/闲鱼/阿里云
   - "taobao.com"
   - "tmall.com"
   - "tmall.hk"
@@ -86,7 +86,9 @@ domestic_domain_exceptions:
   - "alibaba.com"
   - "alibaba-inc.com"
   - "alibabausercontent.com"
+  - "aliyun.com"
   - "aliyuncs.com"
+  - "alyasset.com"
   # 京东
   - "jd.com"
   - "360buy.com"

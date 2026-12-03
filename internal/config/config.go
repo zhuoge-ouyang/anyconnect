@@ -65,8 +65,9 @@ type Config struct {
 	TrafficBackend                string    `yaml:"traffic_backend"`
 	OpenConnectPath               string    `yaml:"openconnect_path"`
 	SingBoxPath                   string    `yaml:"sing_box_path"`
-	// LocalDNSServer 是“国内直连 / 国内域名”使用的本地 DNS。留空表示自动使用
-	// 本机网卡上 DHCP 下发的第一个 IPv4 DNS，探测不到才回退到 114.114.114.114。
+	// LocalDNSServer 是“国内直连 / 国内域名”的自定义本地 UDP DNS。留空表示
+	// 默认使用阿里加密公共 DNS（https://223.5.5.5/dns-query）；仅在公司内网
+	// 必须使用自建 DNS 服务器时再填具体 IPv4 地址。
 	LocalDNSServer string `yaml:"local_dns_server,omitempty"`
 
 	ISPProxy ISPProxyConfig `yaml:"isp_proxy"`
@@ -166,7 +167,7 @@ var builtInDomesticDomainGroups = []DomainGroup{
 	},
 	{
 		Key:  "alibaba_ecommerce",
-		Name: "淘宝/天猫/闲鱼/阿里电商",
+		Name: "淘宝/天猫/闲鱼/阿里云",
 		Domains: []string{
 			"taobao.com",
 			"tmall.com",
@@ -180,7 +181,9 @@ var builtInDomesticDomainGroups = []DomainGroup{
 			"alibaba.com",
 			"alibaba-inc.com",
 			"alibabausercontent.com",
+			"aliyun.com",
 			"aliyuncs.com",
+			"alyasset.com",
 		},
 	},
 	{
@@ -961,7 +964,7 @@ func (c *Config) normalizeWith(hasSplitMode, foreignDomainsInitialized bool) {
 	if c.LogLevel == "" {
 		c.LogLevel = "warn"
 	}
-	// 留空表示“自动用本机 DHCP 下发的 DNS”。非空时必须是合法的 IPv4 地址：
+	// 留空表示“默认使用阿里加密公共 DNS（223.5.5.5 DoH）”。非空时必须是合法的 IPv4 地址：
 	// 写错一个字符就等于把国内域名的解析指向不存在的服务器。
 	if c.LocalDNSServer != "" {
 		if addr, err := netip.ParseAddr(strings.TrimSpace(c.LocalDNSServer)); err != nil || !addr.Is4() {

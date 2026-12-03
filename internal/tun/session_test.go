@@ -209,7 +209,7 @@ func TestBuildSingBoxConfigDNSSplit(t *testing.T) {
 		t.Fatal("new DNS server format must not use legacy address or strategy fields")
 	}
 	localSrv := servers[1].(map[string]any)
-	if localSrv["tag"] != "dns-local" || localSrv["type"] != "udp" || localSrv["server"] != "114.114.114.114" || localSrv["detour"] != "direct-local" {
+	if localSrv["tag"] != "dns-local" || localSrv["type"] != "https" || localSrv["server"] != "223.5.5.5" || localSrv["detour"] != "direct-local" {
 		t.Fatalf("dns-local server = %v, unexpected", localSrv)
 	}
 	// Check DNS rules strip leading dots
@@ -396,6 +396,10 @@ func TestBuildSingBoxConfigDomesticDirectDefaultsToDirect(t *testing.T) {
 	dnsCfg := cfg["dns"].(map[string]any)
 	if dnsCfg["final"] != "dns-local" {
 		t.Fatalf("dns.final = %v, want dns-local", dnsCfg["final"])
+	}
+	// IPv4-only TUN with strict_route blocks IPv6 outbound; keep DNS ipv4_only.
+	if dnsCfg["strategy"] != "ipv4_only" {
+		t.Fatalf("dns.strategy = %v, want ipv4_only for IPv4-only strict_route TUN", dnsCfg["strategy"])
 	}
 	dnsRules := dnsCfg["rules"].([]any)
 	rule0 := dnsRules[2].(map[string]any)

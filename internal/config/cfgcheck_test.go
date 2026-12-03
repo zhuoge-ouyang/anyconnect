@@ -55,7 +55,7 @@ func TestDistConfigParsesWithNewFields(t *testing.T) {
 			t.Fatalf("dist ForeignDomains missing %q", w)
 		}
 	}
-	domesticWant := []string{"weixin.qq.com", "tim.qq.com", "bilibili.com", "taobao.com", "tmall.com", "jd.com", "goofish.com", "xiaohongshu.com", "douyin.com", "pinduoduo.com", "icbc.com.cn", "5211game.com"}
+	domesticWant := []string{"weixin.qq.com", "tim.qq.com", "bilibili.com", "taobao.com", "tmall.com", "aliyun.com", "jd.com", "goofish.com", "xiaohongshu.com", "douyin.com", "pinduoduo.com", "icbc.com.cn", "5211game.com"}
 	domesticSet := map[string]struct{}{}
 	for _, d := range cfg.DomesticDomains {
 		domesticSet[d] = struct{}{}
