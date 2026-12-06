@@ -645,6 +645,27 @@ var builtInForeignDomainGroups = []DomainGroup{
 			"web.whatsapp.com",
 		},
 	},
+	{
+		Key:  "tripo3d",
+		Name: "Tripo 3D",
+		Domains: []string{
+			"tripo3d.ai",
+			"www.tripo3d.ai",
+			"studio.tripo3d.ai",
+			"api.tripo3d.ai",
+			"auth.tripo3d.ai",
+			"oauth.tripo3d.ai",
+			"openapi.tripo3d.ai",
+			"msapi.tripo3d.ai",
+			"platform.tripo3d.ai",
+			"docs.tripo3d.ai",
+			"tripo-webapp-assets.tripo3d.ai",
+			"tripo-public.tripo3d.ai",
+			// 生成的 3D 模型与贴图托管在海外 Cloudflare 子域；tripo3d.com 主站走国内云节点，不整域放行。
+			"data.tripo3d.com",
+			"tripo-data.rg1.data.tripo3d.com",
+		},
+	},
 }
 
 func defaultForeignDomains() []string {

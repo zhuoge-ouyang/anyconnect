@@ -24,6 +24,7 @@ func WebsiteGroups() []WebsiteGroup {
 		{"ChatGPT / OpenAI", []WebsiteDomain{{"chatgpt.com", "ChatGPT 网站"}, {"openai.com", "OpenAI 网站、登录与接口"}, {"oaistatic.com", "页面静态资源"}, {"oaiusercontent.com", "文件与图片资源"}, {"chat.com", "网站入口"}}},
 		{"Claude / Anthropic", []WebsiteDomain{{"claude.ai", "Claude 网站"}, {"anthropic.com", "网站与接口"}}},
 		{"GitLab", []WebsiteDomain{{"gitlab.com", "网站与接口"}, {"gitlab-static.net", "页面静态资源"}}},
+		{"Tripo 3D", []WebsiteDomain{{"tripo3d.ai", "网站、工作台、登录与接口"}, {"data.tripo3d.com", "3D 模型与贴图资源"}}},
 	}
 }
 

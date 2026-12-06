@@ -402,6 +402,21 @@ foreign_domain_exceptions:
   - "www.facebook.com"
   - "www.instagram.com"
   - "web.whatsapp.com"
+  # Tripo 3D
+  - "tripo3d.ai"
+  - "www.tripo3d.ai"
+  - "studio.tripo3d.ai"
+  - "api.tripo3d.ai"
+  - "auth.tripo3d.ai"
+  - "oauth.tripo3d.ai"
+  - "openapi.tripo3d.ai"
+  - "msapi.tripo3d.ai"
+  - "platform.tripo3d.ai"
+  - "docs.tripo3d.ai"
+  - "tripo-webapp-assets.tripo3d.ai"
+  - "tripo-public.tripo3d.ai"
+  - "data.tripo3d.com"
+  - "tripo-data.rg1.data.tripo3d.com"
 # <<< 生成名单结束
 
 # 国内直连模式下走 VPN 的国外 IP/CIDR 白名单（给不经过域名、直接连 IP 的程序用）。

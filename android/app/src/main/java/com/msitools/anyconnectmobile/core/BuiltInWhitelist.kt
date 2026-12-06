@@ -34,6 +34,8 @@ object BuiltInWhitelist {
         "gitlab.com",
         "gitlab-static.net",
         "www.google.com.hk",
+        "tripo3d.ai",
+        "data.tripo3d.com",
     )
 
     val domesticDirectDomains: List<String> = listOf(
