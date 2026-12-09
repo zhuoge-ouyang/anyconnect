@@ -666,6 +666,63 @@ var builtInForeignDomainGroups = []DomainGroup{
 			"tripo-data.rg1.data.tripo3d.com",
 		},
 	},
+	{
+		Key:  "colab",
+		Name: "Google Colab",
+		Domains: []string{
+			"colab.google",
+			"colab.new",
+			"research.google",
+			"colab.research.google.com",
+			"colab.googleapis.com",
+			"colab.googleusercontent.com",
+			"drive.google.com",
+			"storage.googleapis.com",
+			// Colab 中运行 AI 生成 / WebUI 常用的在线预览通道。
+			"gradio.live",
+			"gradio.app",
+			"trycloudflare.com",
+		},
+	},
+	{
+		Key:  "minimax",
+		Name: "MiniMax / Hailuo AI",
+		Domains: []string{
+			// 国际站与海外视频生成接口 / CDN（国内站 minimaxi.com、hailuoai.com 保留直连）。
+			"minimax.io",
+			"www.minimax.io",
+			"api.minimax.io",
+			"platform.minimax.io",
+			"agent.minimax.io",
+			"hailuoai.video",
+			"www.hailuoai.video",
+			"cdn.hailuoai.video",
+			"hailuo.ai",
+			"minimax.chat",
+			"api.minimax.chat",
+			"filecdn.minimax.chat",
+		},
+	},
+	{
+		// NotebookLM 在 2026 年改名为 Gemini Notebook：品牌短链是 notebook.google，
+		// 应用同时挂在 notebook.google.com 上，旧域名 notebooklm.google.com /
+		// notebooklm.google 仍在服务并 301 到新域名。企业版（Workspace / Cloud）
+		// 走 *.cloud.google.com；移动端接口和文件上传在 notebooklm-pa.googleapis.com，
+		// Live 音频通道在 labstailwind.pa.googleapis.com。笔记里引用的图片、音频和
+		// 导出文件走 googleusercontent.com / googleapis.com，已由 Google 组覆盖。
+		Key:  "notebooklm",
+		Name: "NotebookLM / Gemini Notebook",
+		Domains: []string{
+			"notebook.google",
+			"notebooklm.google",
+			"notebook.google.com",
+			"notebooklm.google.com",
+			"notebook.cloud.google.com",
+			"notebooklm.cloud.google.com",
+			"notebooklm-pa.googleapis.com",
+			"labstailwind.pa.googleapis.com",
+		},
+	},
 }
 
 func defaultForeignDomains() []string {

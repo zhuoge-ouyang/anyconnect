@@ -25,6 +25,9 @@ func WebsiteGroups() []WebsiteGroup {
 		{"Claude / Anthropic", []WebsiteDomain{{"claude.ai", "Claude 网站"}, {"anthropic.com", "网站与接口"}}},
 		{"GitLab", []WebsiteDomain{{"gitlab.com", "网站与接口"}, {"gitlab-static.net", "页面静态资源"}}},
 		{"Tripo 3D", []WebsiteDomain{{"tripo3d.ai", "网站、工作台、登录与接口"}, {"data.tripo3d.com", "3D 模型与贴图资源"}}},
+		{"Google Colab", []WebsiteDomain{{"colab.google", "Colab 入口"}, {"colab.research.google.com", "Notebook 工作台"}, {"colab.googleusercontent.com", "运行时输出与代理"}, {"drive.google.com", "Google Drive 挂载与存储"}, {"gradio.live", "WebUI 在线预览"}}},
+		{"MiniMax / Hailuo AI", []WebsiteDomain{{"minimax.io", "国际站与视频生成 API"}, {"hailuoai.video", "海螺国际站与视频 CDN"}, {"minimax.chat", "海外接口与文件下载 CDN"}}},
+		{"NotebookLM / Gemini Notebook", []WebsiteDomain{{"notebook.google", "品牌短链入口"}, {"notebook.google.com", "应用工作台与接口"}, {"notebooklm.google", "旧品牌短链，跳转到新入口"}, {"notebooklm.google.com", "旧域名，跳转到新域名"}, {"notebooklm-pa.googleapis.com", "移动端接口与文件上传"}}},
 	}
 }
 
