@@ -420,11 +420,13 @@ foreign_domain_exceptions:
   # Google Colab
   - "colab.google"
   - "colab.new"
+  - "colab.google.com"
   - "research.google"
   - "colab.research.google.com"
   - "colab.googleapis.com"
   - "colab.googleusercontent.com"
   - "drive.google.com"
+  - "drive.usercontent.google.com"
   - "storage.googleapis.com"
   - "gradio.live"
   - "gradio.app"
@@ -451,6 +453,18 @@ foreign_domain_exceptions:
   - "notebooklm.cloud.google.com"
   - "notebooklm-pa.googleapis.com"
   - "labstailwind.pa.googleapis.com"
+  # Jules
+  - "jules.google"
+  - "jules.google.com"
+  - "jules.googleapis.com"
+  # Google 相册
+  - "photos.google.com"
+  - "photoslibrary.googleapis.com"
+  # Google One
+  - "one.google.com"
+  - "pay.google.com"
+  - "wallet.google.com"
+  - "play.google.com"
 # <<< 生成名单结束
 
 # 国内直连模式下走 VPN 的国外 IP/CIDR 白名单（给不经过域名、直接连 IP 的程序用）。

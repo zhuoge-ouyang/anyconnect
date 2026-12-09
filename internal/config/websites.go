@@ -28,6 +28,9 @@ func WebsiteGroups() []WebsiteGroup {
 		{"Google Colab", []WebsiteDomain{{"colab.google", "Colab 入口"}, {"colab.research.google.com", "Notebook 工作台"}, {"colab.googleusercontent.com", "运行时输出与代理"}, {"drive.google.com", "Google Drive 挂载与存储"}, {"gradio.live", "WebUI 在线预览"}}},
 		{"MiniMax / Hailuo AI", []WebsiteDomain{{"minimax.io", "国际站与视频生成 API"}, {"hailuoai.video", "海螺国际站与视频 CDN"}, {"minimax.chat", "海外接口与文件下载 CDN"}}},
 		{"NotebookLM / Gemini Notebook", []WebsiteDomain{{"notebook.google", "品牌短链入口"}, {"notebook.google.com", "应用工作台与接口"}, {"notebooklm.google", "旧品牌短链，跳转到新入口"}, {"notebooklm.google.com", "旧域名，跳转到新域名"}, {"notebooklm-pa.googleapis.com", "移动端接口与文件上传"}}},
+		{"Jules", []WebsiteDomain{{"jules.google", "品牌短链入口"}, {"jules.google.com", "网页版与任务列表"}, {"jules.googleapis.com", "官方 API"}}},
+		{"Google 相册", []WebsiteDomain{{"photos.google.com", "相册网页版"}, {"photoslibrary.googleapis.com", "相册 API 与照片选择器"}}},
+		{"Google One", []WebsiteDomain{{"one.google.com", "存储空间与会员"}, {"pay.google.com", "购买与续费（跳到 Google 钱包）"}, {"wallet.google.com", "Google 钱包"}, {"play.google.com", "Play 订阅管理"}}},
 	}
 }
 

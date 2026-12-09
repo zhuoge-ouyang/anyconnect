@@ -45,7 +45,7 @@ func TestDistConfigParsesWithNewFields(t *testing.T) {
 		t.Fatalf("dist RouteEntryLimit = %d, want %d", cfg.RouteEntryLimit, DefaultRouteEntryLimit)
 	}
 	// 2026-11-29 重建后的每一类都要在发布模板里。
-	want := []string{"gemini.google.com", "openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "claude.com", "gmail.com", "google.com", "youtube.com", "pornhub.com", "x.com", "twitter.com", "github.com", "gitlab.com", "z-lib.id", "tripo3d.ai", "data.tripo3d.com", "colab.google", "colab.research.google.com", "minimax.io", "hailuoai.video", "notebook.google", "notebook.google.com", "notebooklm-pa.googleapis.com"}
+	want := []string{"gemini.google.com", "openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "claude.com", "gmail.com", "google.com", "youtube.com", "pornhub.com", "x.com", "twitter.com", "github.com", "gitlab.com", "z-lib.id", "tripo3d.ai", "data.tripo3d.com", "colab.google", "colab.research.google.com", "minimax.io", "hailuoai.video", "notebook.google", "notebook.google.com", "notebooklm-pa.googleapis.com", "jules.google", "jules.googleapis.com", "photos.google.com", "photoslibrary.googleapis.com", "one.google.com", "play.google.com"}
 	set := map[string]struct{}{}
 	for _, d := range cfg.ForeignDomains {
 		set[d] = struct{}{}

@@ -56,6 +56,17 @@ object BuiltInWhitelist {
         "notebooklm.cloud.google.com",
         "notebooklm-pa.googleapis.com",
         "labstailwind.pa.googleapis.com",
+        "colab.google.com",
+        "drive.usercontent.google.com",
+        "jules.google",
+        "jules.google.com",
+        "jules.googleapis.com",
+        "photos.google.com",
+        "photoslibrary.googleapis.com",
+        "one.google.com",
+        "pay.google.com",
+        "wallet.google.com",
+        "play.google.com",
     )
 
     val domesticDirectDomains: List<String> = listOf(

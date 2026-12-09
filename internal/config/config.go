@@ -672,11 +672,15 @@ var builtInForeignDomainGroups = []DomainGroup{
 		Domains: []string{
 			"colab.google",
 			"colab.new",
+			// colab.google.com 会跳到 colab.research.google.com，用户粘错域名时也要能走 VPN。
+			"colab.google.com",
 			"research.google",
 			"colab.research.google.com",
 			"colab.googleapis.com",
 			"colab.googleusercontent.com",
 			"drive.google.com",
+			// Drive / Colab 下载文件走这个主机（TUN 的后缀规则已覆盖，静态后端要单独列）。
+			"drive.usercontent.google.com",
 			"storage.googleapis.com",
 			// Colab 中运行 AI 生成 / WebUI 常用的在线预览通道。
 			"gradio.live",
@@ -721,6 +725,43 @@ var builtInForeignDomainGroups = []DomainGroup{
 			"notebooklm.cloud.google.com",
 			"notebooklm-pa.googleapis.com",
 			"labstailwind.pa.googleapis.com",
+		},
+	},
+	{
+		// Jules 是 Google 的异步编码代理：jules.google 是品牌短链（.google 顶级域
+		// 和 notebook.google 一样，国内直连会被连接重置），网页版在 jules.google.com，
+		// 官方 API 在 jules.googleapis.com（developers.google.com/jules/api）。
+		// 代码仓库和 PR 侧走 GitHub，已由 GitHub 组覆盖。
+		Key:  "jules",
+		Name: "Jules",
+		Domains: []string{
+			"jules.google",
+			"jules.google.com",
+			"jules.googleapis.com",
+		},
+	},
+	{
+		// Google 相册：网页版在 photos.google.com，照片和缩略图由
+		// googleusercontent.com 域名族提供（已在 Google 组），分享短链走 goo.gl；
+		// 调用相册 API 或照片选择器的程序还要 photoslibrary.googleapis.com。
+		Key:  "photos",
+		Name: "Google 相册",
+		Domains: []string{
+			"photos.google.com",
+			"photoslibrary.googleapis.com",
+		},
+	},
+	{
+		// Google One（存储空间与会员）：主站 one.google.com；购买和续费会跳到
+		// Google Pay / 钱包（pay.google.com 现在重定向到 wallet.google.com）；
+		// 通过 Play 订阅的会员在 play.google.com/store/account/subscriptions 管理。
+		Key:  "googleone",
+		Name: "Google One",
+		Domains: []string{
+			"one.google.com",
+			"pay.google.com",
+			"wallet.google.com",
+			"play.google.com",
 		},
 	},
 }
