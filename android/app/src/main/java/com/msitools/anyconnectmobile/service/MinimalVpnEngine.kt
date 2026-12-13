@@ -2,6 +2,7 @@ package com.msitools.anyconnectmobile.service
 
 import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.RouteInfo
@@ -120,6 +121,9 @@ private data class TunConfiguration(
 ) {
     val families: Set<IpFamily> = addresses.mapTo(linkedSetOf()) { IpFamily.from(it.address) }
     val localAddresses: Set<InetAddress> = addresses.mapTo(linkedSetOf()) { it.address }
+    val reachableDns = dnsServers.filter { IpFamily.from(it) in families }.also {
+        check(it.isNotEmpty()) { "VPN did not provide a DNS server reachable through its address families" }
+    }
     val tunnelRoutes: List<IpCidr> =
         dnsServers.map(IpCidr::from) + addresses.map { IpCidr.from(it.address, it.prefixLength) }
 }
@@ -360,11 +364,7 @@ private class AndroidOpenConnectClient(
             value?.takeIf(String::isNotBlank)?.let(InetAddress::getByName)
         }.distinct()
         require(dnsServers.isNotEmpty()) { "VPN did not provide a DNS server" }
-        return TunConfiguration(addresses, dnsServers, info.MTU).also { configuration ->
-            check(dnsServers.any { IpFamily.from(it) in configuration.families }) {
-                "VPN did not provide a DNS server reachable through its address families"
-            }
-        }
+        return TunConfiguration(addresses, dnsServers, info.MTU)
     }
 
     private fun parseRouteRules(): RouteRuleSet {
@@ -520,7 +520,7 @@ private class AndroidOpenConnectClient(
         retiredTun.getAndSet(null)?.close()
     }
 
-    private fun activeVpnLink(configuration: TunConfiguration): android.net.LinkProperties? {
+    private fun activeVpnLink(configuration: TunConfiguration): LinkProperties? {
         val manager = service.getSystemService(ConnectivityManager::class.java)
         val active = manager.activeNetwork ?: return null
         if (manager.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
@@ -532,15 +532,18 @@ private class AndroidOpenConnectClient(
     private fun awaitFinalRoutes(configuration: TunConfiguration, plan: VpnRoutePlan, previous: String?) {
         val deadline = SystemClock.elapsedRealtime() + VPN_NETWORK_READY_TIMEOUT_MS
         val expected = plan.includes.toSet()
-        val dns = configuration.dnsServers.filter { IpFamily.from(it) in configuration.families }
         while (!stopping) {
             val link = activeVpnLink(configuration)
-            if (link != null && finalRoutesReady(link.interfaceName, previous, link.dnsServers.any { it in dns }, expected) {
-                    link.routes.filter { it.type == RouteInfo.RTN_UNICAST }.mapTo(hashSetOf()) {
-                        IpCidr.from(it.destination.address, it.destination.prefixLength)
-                    }
+            if (link != null) {
+                val hasDns = link.dnsServers.any { it in configuration.reachableDns }
+                val ready = finalRoutesReady(link.interfaceName, previous, hasDns, expected) {
+                    // 旧版没有 excludeRoute，RouteInfo.getType 也从 API 33 才公开。
+                    link.routes.asSequence()
+                        .filter { Build.VERSION.SDK_INT < 33 || it.type == RouteInfo.RTN_UNICAST }
+                        .mapTo(hashSetOf()) { IpCidr.from(it.destination.address, it.destination.prefixLength) }
                 }
-            ) return
+                if (ready) return
+            }
             if (SystemClock.elapsedRealtime() >= deadline) {
                 throw DnsRuleRefreshException("Android 未确认新 VPN 接口、DNS 和路由，请检查系统 VPN 状态")
             }
