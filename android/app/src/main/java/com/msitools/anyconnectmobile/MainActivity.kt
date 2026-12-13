@@ -3,6 +3,7 @@ package com.msitools.anyconnectmobile
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -10,7 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.widget.Toast
 import com.msitools.anyconnectmobile.core.ClientPreferences
 import com.msitools.anyconnectmobile.core.ConnectionMode
@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private var customRules = emptyMap<ConnectionMode, String>()
 
     // 当前连接。
+    private var askedForNotifications = false
     private var connected = false
     private var connecting = false
     private var currentNodeName = ""
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        askedForNotifications = savedInstanceState?.getBoolean("askedForNotifications") == true
         prefs = ClientPreferences(this)
         smart = SmartSelectionController(
             store = prefs,
@@ -63,6 +65,11 @@ class MainActivity : Activity() {
         smart.recover(
             VpnStatusHub.latest?.takeIf { it.state == VpnState.CONNECTED || it.state == VpnState.CONNECTING }?.nodeName,
         )
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("askedForNotifications", askedForNotifications)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onStart() {
@@ -99,14 +106,13 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_NOTIFICATIONS) return
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            prepareVpn()
-        } else {
-            // 永久拒绝后系统会立刻返回“拒绝”，这里再申请就是死循环；停下来告诉用户去哪里打开。
+        // 通知展示与系统 VPN 授权独立。取消权限请求时不继续启动服务。
+        if (grantResults.isEmpty()) {
             ui.hideProgress()
-            ui.showStatus("未允许通知，VPN 没有连接。")
-            if (grantResults.isNotEmpty()) showNotificationHelp()
+            ui.showStatus("已取消连接。")
+            return
         }
+        prepareVpn()
     }
 
     @Deprecated("Uses Activity navigation on the current platform UI")
@@ -170,10 +176,11 @@ class MainActivity : Activity() {
 
     private fun requestConnection() {
         ui.showProgress(18, "正在检查通知与 VPN 权限…")
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (Build.VERSION.SDK_INT >= 33 && !askedForNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             ui.showProgress(28, "等待通知权限确认…")
+            askedForNotifications = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
         } else {
             prepareVpn()
@@ -181,14 +188,24 @@ class MainActivity : Activity() {
     }
 
     private fun prepareVpn() {
-        val intent = VpnService.prepare(this)
-        if (intent != null) {
-            ui.showProgress(42, "等待 Android VPN 授权…")
-            startActivityForResult(intent, REQUEST_VPN)
-        } else {
-            ui.showProgress(55, "VPN 已授权，正在准备节点…")
-            connectSelected()
+        try {
+            val intent = VpnService.prepare(this)
+            if (intent != null) {
+                ui.showProgress(42, "等待 Android VPN 授权…")
+                startActivityForResult(intent, REQUEST_VPN)
+                return
+            }
+        } catch (_: ActivityNotFoundException) {
+            ui.hideProgress()
+            ui.showStatus("当前 Android 环境没有可用的 VPN 授权界面。")
+            return
+        } catch (_: SecurityException) {
+            ui.hideProgress()
+            ui.showStatus("当前系统不允许此应用申请 VPN 授权。")
+            return
         }
+        ui.showProgress(55, "VPN 已授权，正在准备节点…")
+        connectSelected()
     }
 
     private fun connectSelected() =
@@ -251,19 +268,6 @@ class MainActivity : Activity() {
         selectedSite = site
         prefs.saveSite(site)
         ui.renderSmart(smart.running, canRestore = false)
-    }
-
-    private fun showNotificationHelp() {
-        AlertDialog.Builder(this)
-            .setTitle("需要通知权限")
-            .setMessage("VPN 在后台运行时要用通知显示状态。请在系统设置里允许通知，然后重新连接。")
-            .setNegativeButton("取消", null)
-            .setPositiveButton("去设置") { _, _ ->
-                startActivity(
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
-                )
-            }
-            .show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
