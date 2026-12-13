@@ -56,7 +56,14 @@ object VpnRoutePlanner {
                 if (sdkInt >= 33) {
                     VpnRoutePlan(
                         includes = tunnel + families.sorted().map { IpCidr(BigInteger.ZERO, 0, it) },
-                        excludes = direct.filterNot { it.isLoopback() },
+                        // 同前缀的 excludeRoute 会覆盖 addRoute，更细的排除也会抢走隧道路由。
+                        // 较宽的直连段仍保留，靠最长前缀使其中的 VPN DNS 走隧道。
+                        excludes = direct.filterNot { candidate ->
+                            candidate.isLoopback() || tunnel.any {
+                                it.family == candidate.family && it.prefixLength > 0 &&
+                                    it.prefixLength <= candidate.prefixLength && it.contains(candidate.address())
+                            }
+                        },
                     )
                 } else {
                     VpnRoutePlan(
