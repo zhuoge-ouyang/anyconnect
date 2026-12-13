@@ -6,8 +6,22 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.msitools.anyconnectmobile.core.IpCidr
 
 class VpnDnsRuleResolverTest {
+    @Test
+    fun transientOrStaleInterfacesAndIncompleteFinalRoutesDoNotReportConnected() {
+        val dns = IpCidr.parse("10.0.0.53/32")
+        val routes = setOf(dns, IpCidr.parse("192.0.2.0/24"))
+        for (name in listOf(null, "", "tun0")) {
+            check(!finalRoutesReady(name, "tun0", true, routes) { routes })
+        }
+        check(!finalRoutesReady("tun1", "tun0", false, routes) { routes })
+        check(!finalRoutesReady("tun1", "tun0", true, routes) { setOf(dns) })
+        check(finalRoutesReady("tun1", "tun0", true, routes) { routes })
+        check(finalRoutesReady("tun0", null, true, routes) { routes })
+    }
+
     private var clockMs = 0L
 
     @Test
@@ -56,6 +70,32 @@ class VpnDnsRuleResolverTest {
         assertEquals(setOf(alive), result.answers.keys)
         assertNotNull(result.failure)
         assertTrue(result.failure!!.message!!.contains("dead.example"))
+    }
+
+    @Test
+    fun firstConnectionStopsQueuedQueriesAfterAnExhaustedFailure() {
+        val transport = FakeTransport { null }
+        val queries = List(154) { DnsQuery("host$it.example", DnsRecordType.A) }
+
+        val result = resolver(transport).resolve(queries, failFast = true)
+
+        assertNotNull(result.failure)
+        assertTrue(result.answers.isEmpty())
+        assertTrue(transport.sent <= 48 * 3)
+        assertEquals(transport.sent, transport.cancelled)
+    }
+
+    @Test
+    fun refreshStillResolvesQueuedHostsAfterAnExhaustedFailure() {
+        val transport = FakeTransport { if (it.host == "last.example") reply(it) else null }
+        val last = DnsQuery("last.example", DnsRecordType.A)
+        val queries = List(48) { DnsQuery("host$it.example", DnsRecordType.A) } + last
+
+        val result = resolver(transport).resolve(queries)
+
+        assertNotNull(result.failure)
+        assertEquals(setOf(last), result.answers.keys)
+        assertEquals(transport.sent, transport.cancelled)
     }
 
     @Test

@@ -62,7 +62,7 @@ internal class AndroidDnsTransport(private val network: Network) : DnsTransport 
  * 在调用线程里并发解析一批域名，不开线程池；回调都排进同一个队列，由调用线程依次处理。
  *
  * 系统解析器丢一个包要等 5 秒才重发，一批上百个查询几乎总会碰上。这里 1.5 秒没回音就补发一次，
- * 先到的答案为准；总时限仍是 8 秒。
+ * 先到的答案为准；单条查询的总时限仍是 8 秒。
  */
 internal class VpnDnsRuleResolver(
     private val transport: DnsTransport,
@@ -82,7 +82,7 @@ internal class VpnDnsRuleResolver(
     private var nextId = (System.nanoTime() and 0xffff).toInt()
 
     @Throws(InterruptedException::class)
-    fun resolve(queries: Collection<DnsQuery>): DnsBatchResult {
+    fun resolve(queries: Collection<DnsQuery>, failFast: Boolean = false): DnsBatchResult {
         val waiting = ArrayDeque(queries)
         try {
             while (waiting.isNotEmpty() || active.isNotEmpty()) {
@@ -90,6 +90,8 @@ internal class VpnDnsRuleResolver(
                 val deadlineMs = active.minOf { it.deadlineMs }
                 val event = events.poll((deadlineMs - nowMs()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                 if (event != null) event.run() else expire(nowMs())
+                // 首次连接要求全量成功。刷新则继续处理排队的域名，保留成功的部分。
+                if (failFast && failure != null) break
             }
         } finally {
             active.forEach { it.cancelAll() }

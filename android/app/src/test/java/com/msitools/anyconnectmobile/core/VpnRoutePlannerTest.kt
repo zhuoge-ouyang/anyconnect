@@ -118,4 +118,19 @@ class VpnRoutePlannerTest {
         assertFalse(plan.includes.any { it.contains(InetAddress.getByName("110.242.68.66")) })
         assertFalse(plan.includes.any { it.contains(InetAddress.getByName("192.168.3.1")) })
     }
+
+    @Test
+    fun directExclusionsCannotOverrideTunnelDnsOrSubnet() {
+        val dns = IpCidr.parse("11.0.1.53/32")
+        val subnet = IpCidr.parse("192.168.0.0/16")
+        val narrower = IpCidr.parse("11.1.0.0/24")
+        val plan = VpnRoutePlanner.create(
+            ConnectionMode.FOREIGN_DIRECT, ipv4, listOf(dns, narrower, domesticHost),
+            listOf(dns, subnet, IpCidr.parse("11.1.0.0/16")), 35,
+        )
+        assertTrue(plan.includes.containsAll(listOf(dns, subnet)))
+        assertTrue(plan.excludes.intersect(plan.includes.toSet()).isEmpty())
+        assertFalse(narrower in plan.excludes)
+        assertTrue(domesticHost in plan.excludes)
+    }
 }
