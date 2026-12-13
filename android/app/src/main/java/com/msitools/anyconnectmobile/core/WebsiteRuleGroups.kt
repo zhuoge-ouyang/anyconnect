@@ -38,9 +38,26 @@ object WebsiteRuleGroups {
             WebsiteDomain("oaiusercontent.com", "文件与图片资源"),
             WebsiteDomain("chat.com", "网站入口"),
         )),
-        WebsiteRuleGroup("Claude / Anthropic", listOf(
-            WebsiteDomain("claude.ai", "Claude 网站"),
-            WebsiteDomain("anthropic.com", "网站与接口"),
+        WebsiteRuleGroup("Canva", listOf(
+            WebsiteDomain("canva.com", "国际站与设计工作台"),
+            WebsiteDomain("canva.ai", "AI 工具"),
+            WebsiteDomain("canvacode.com", "交互作品"),
+            WebsiteDomain("canva-apps.com", "应用"),
+            WebsiteDomain("canva.link", "分享链接"),
+        )),
+        WebsiteRuleGroup("Midjourney", listOf(
+            WebsiteDomain("midjourney.com", "网站、登录与图片资源"),
+        )),
+        WebsiteRuleGroup("TapNow 国际站", listOf(
+            WebsiteDomain("tapnow.ai", "国际站、工作台与接口"),
+        )),
+        WebsiteRuleGroup("Hyper3D / Rodin", listOf(
+            WebsiteDomain("hyper3d.ai", "工作台与文档"),
+            WebsiteDomain("api.hyper3d.com", "Rodin 接口"),
+        )),
+        WebsiteRuleGroup("Tripo 3D", listOf(
+            WebsiteDomain("tripo3d.ai", "网站、工作台、登录与接口"),
+            WebsiteDomain("data.tripo3d.com", "3D 模型与贴图资源"),
         )),
         WebsiteRuleGroup("GitLab", listOf(
             WebsiteDomain("gitlab.com", "网站与接口"),

@@ -545,18 +545,18 @@ class GuardianUi(
         val snapshot = buildString {
             appendLine("应用状态：${titleView.text}"); appendLine("线路：${selectedSite.name}"); appendLine("模式：${currentMode.label}")
             appendLine("引擎：${OpenConnectInfo.versionSummary}"); appendLine("Android：${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
-            appendLine("统计：VPN 隧道流量，不含直连流量"); appendLine("分流：内置及自定义白名单")
+            appendLine("统计：VPN 隧道流量，不含直连流量"); appendLine("分流："+currentMode.flowHint)
             val vpn = manager.allNetworks.filter { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
-            if (vpn.isEmpty()) appendLine("系统 VPN：无活动接口")
+            if (vpn.isEmpty()) appendLine("Android VPN：无活动接口")
             vpn.forEach { network ->
                 val properties = manager.getLinkProperties(network)
-                appendLine("系统 VPN 接口：${properties?.interfaceName ?: "未知"}")
+                appendLine("Android VPN 接口：${properties?.interfaceName ?: "未知"}")
                 appendLine("地址：${properties?.linkAddresses?.joinToString() ?: "未知"}")
                 appendLine("DNS：${properties?.dnsServers?.joinToString { it.hostAddress.orEmpty() } ?: "未知"}")
                 appendLine("路由数量：${properties?.routes?.size ?: 0}")
             }
             appendLine("最近状态：${ClientPreferences(activity).load().lastMessage.ifBlank { "暂无" }}")
-            append("以上为本机当前系统快照。")
+            append("此处只显示 Android 环境中的 VPN。使用兼容容器时，请在系统设置中另行核对原生应用的 VPN 连接。")
         }
         showTextDialog("连接诊断", snapshot, "复制摘要") { copy("diagnostics", snapshot) }
     }
@@ -595,7 +595,7 @@ class GuardianUi(
     }
 
     private fun showBackgroundHelp() {
-        showTextDialog("后台运行", "连接通过 Android 前台 VPN 服务维持。请允许通知，便于查看状态。\n\n如系统限制后台运行，可在应用信息中检查电池设置。\n\n始终开启 VPN 可在系统 VPN 设置中配置，使用已保存的账号和线路。当前应用没有独立的开机自启开关。", "应用信息") {
+        showTextDialog("后台运行", "连接通过 Android 前台 VPN 服务维持。请允许通知，便于查看状态。\n\n如系统限制后台运行，可在应用信息中检查电池设置。\n\n始终开启 VPN 可在Android VPN 设置中配置，使用已保存的账号和线路。当前应用没有独立的开机自启开关。", "应用信息") {
             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}")))
         }
     }

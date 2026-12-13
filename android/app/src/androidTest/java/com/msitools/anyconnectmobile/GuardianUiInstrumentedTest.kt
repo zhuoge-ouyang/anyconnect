@@ -17,6 +17,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.msitools.anyconnectmobile.core.BuiltInWhitelist
 import com.msitools.anyconnectmobile.core.ConnectionMode
 import com.msitools.anyconnectmobile.core.VpnSite
 import com.msitools.anyconnectmobile.ui.GuardianUi
@@ -201,7 +202,7 @@ class GuardianUiInstrumentedTest {
         clickButton("分流规则")
         clickButton(ConnectionMode.FOREIGN_DIRECT.label)
         onMain {
-            assertTrue(hasText("内置 132 条"))
+            assertTrue(hasText("内置 ${BuiltInWhitelist.domesticDirectDomains.size} 条"))
             assertTrue("too many live views: ${viewTree(root).size}", viewTree(root).size < 120)
         }
         lateinit var search: EditText
@@ -214,7 +215,7 @@ class GuardianUiInstrumentedTest {
         onMain {
             assertEquals("alibaba", search.text.toString())
             assertTrue("search lost focus while filtering", search.isFocused)
-            assertTrue(hasText("内置 132 条 · 匹配 3 条"))
+            assertTrue(hasText("内置 ${BuiltInWhitelist.domesticDirectDomains.size} 条 · 匹配 3 条"))
             assertTrue(hasText("alibaba.com"))
             assertFalse(hasText("baidu.com"))
         }
