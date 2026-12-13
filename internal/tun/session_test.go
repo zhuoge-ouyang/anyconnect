@@ -108,27 +108,27 @@ func TestBuildSingBoxConfigSplitRules(t *testing.T) {
 		t.Fatalf("route.final = %v, want vpn-direct", routeCfg["final"])
 	}
 	rules := routeCfg["rules"].([]any)
-	if len(rules) != 8 {
-		t.Fatalf("len(rules) = %d, want DNS, private, shared Claude, cidr, domain and UDP/443 rules", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("len(rules) = %d, want DNS, private, cidr, domain and UDP/443 rules", len(rules))
 	}
 	// Sniff first, then hijack recognized DNS before other routing.
 	dnsRule := rules[1].(map[string]any)
 	if dnsRule["action"] != "hijack-dns" {
 		t.Fatalf("rules[1].action = %v, want hijack-dns", dnsRule["action"])
 	}
-	cidrRule := rules[5].(map[string]any)
+	cidrRule := rules[3].(map[string]any)
 	cidrs := cidrRule["ip_cidr"].([]any)
 	if len(cidrs) != 2 {
 		t.Fatalf("len(ip_cidr) = %d, want deduped 2", len(cidrs))
 	}
-	domainRule := rules[6].(map[string]any)
+	domainRule := rules[4].(map[string]any)
 	domains := domainRule["domain_suffix"].([]any)
 	if len(domains) != 1 {
 		t.Fatalf("len(domain_suffix) = %d, want deduped 1", len(domains))
 	}
-	udp443Rule := rules[7].(map[string]any)
+	udp443Rule := rules[5].(map[string]any)
 	if udp443Rule["network"] != "udp" || udp443Rule["port"] != float64(443) || udp443Rule["action"] != "reject" {
-		t.Fatalf("rules[7] = %v, want UDP/443 reject rule", udp443Rule)
+		t.Fatalf("rules[5] = %v, want UDP/443 reject rule", udp443Rule)
 	}
 }
 
@@ -214,10 +214,10 @@ func TestBuildSingBoxConfigDNSSplit(t *testing.T) {
 	}
 	// Check DNS rules strip leading dots
 	dnsRules := dnsCfg["rules"].([]any)
-	if len(dnsRules) != 3 {
-		t.Fatalf("len(dns.rules) = %d, want shared Claude rules and domestic DNS split rule", len(dnsRules))
+	if len(dnsRules) != 1 {
+		t.Fatalf("len(dns.rules) = %d, want domestic DNS split rule", len(dnsRules))
 	}
-	rule0 := dnsRules[2].(map[string]any)
+	rule0 := dnsRules[0].(map[string]any)
 	suffixes := rule0["domain_suffix"].([]any)
 	for _, s := range suffixes {
 		if strings.HasPrefix(s.(string), ".") {
@@ -247,8 +247,7 @@ func TestBuildSingBoxConfigDNSFullTunnel(t *testing.T) {
 	if dnsCfg["final"] != "dns-vpn" {
 		t.Fatalf("dns.final = %v, want dns-vpn", dnsCfg["final"])
 	}
-	// Full tunnel mode retains only common Claude rules, all using remote DNS.
-	if rules := dnsCfg["rules"].([]any); len(rules) != 2 {
+	if rules, _ := dnsCfg["rules"].([]any); len(rules) != 0 {
 		t.Fatal("full tunnel mode must omit domestic DNS exceptions")
 	}
 }
@@ -269,8 +268,8 @@ func TestBuildSingBoxConfigFullTunnelOmitsCNRules(t *testing.T) {
 	}
 	routeCfg := cfg["route"].(map[string]any)
 	rules := routeCfg["rules"].([]any)
-	if len(rules) != 6 {
-		t.Fatalf("len(rules) = %d, want DNS, private, common Claude and UDP/443 rules in full tunnel mode", len(rules))
+	if len(rules) != 4 {
+		t.Fatalf("len(rules) = %d, want DNS, private, and UDP/443 rules in full tunnel mode", len(rules))
 	}
 	// Sniff first, then hijack recognized DNS before other routing.
 	dnsRule := rules[1].(map[string]any)
@@ -281,9 +280,9 @@ func TestBuildSingBoxConfigFullTunnelOmitsCNRules(t *testing.T) {
 	if _, ok := cfg["dns"]; !ok {
 		t.Fatal("dns section missing in full tunnel config")
 	}
-	udp443Rule := rules[5].(map[string]any)
+	udp443Rule := rules[3].(map[string]any)
 	if udp443Rule["network"] != "udp" || udp443Rule["port"] != float64(443) || udp443Rule["action"] != "reject" {
-		t.Fatalf("rules[5] = %v, want UDP/443 reject rule", udp443Rule)
+		t.Fatalf("rules[3] = %v, want UDP/443 reject rule", udp443Rule)
 	}
 }
 
@@ -313,8 +312,8 @@ func TestBuildSingBoxConfigDomesticDirectFullTunnelUsesVPN(t *testing.T) {
 	if dnsCfg["strategy"] != "ipv4_only" {
 		t.Fatalf("dns.strategy = %v, want ipv4_only when the default resolver is VPN-side", dnsCfg["strategy"])
 	}
-	if rules := dnsCfg["rules"].([]any); len(rules) != 2 {
-		t.Fatal("full tunnel mode must only retain common Claude DNS rules")
+	if rules, _ := dnsCfg["rules"].([]any); len(rules) != 0 {
+		t.Fatal("full tunnel mode must omit DNS exceptions")
 	}
 }
 
@@ -375,11 +374,11 @@ func TestBuildSingBoxConfigDomesticDirectDefaultsToDirect(t *testing.T) {
 		t.Fatalf("route.final = %v, want direct-local", routeCfg["final"])
 	}
 	rules := routeCfg["rules"].([]any)
-	if len(rules) != 7 {
-		t.Fatalf("len(rules) = %d, want DNS, private, common Claude and foreign whitelist rules", len(rules))
+	if len(rules) != 5 {
+		t.Fatalf("len(rules) = %d, want DNS, private, and foreign whitelist rules", len(rules))
 	}
 	// Foreign CIDR rule must route to vpn-direct.
-	cidrRule := rules[5].(map[string]any)
+	cidrRule := rules[3].(map[string]any)
 	if cidrRule["outbound"] != "vpn-direct" {
 		t.Fatalf("foreign cidr outbound = %v, want vpn-direct", cidrRule["outbound"])
 	}
@@ -388,7 +387,7 @@ func TestBuildSingBoxConfigDomesticDirectDefaultsToDirect(t *testing.T) {
 		t.Fatalf("len(ip_cidr) = %d, want deduped 1", len(cidrs))
 	}
 	// Foreign domain rule must route to vpn-direct.
-	domainRule := rules[6].(map[string]any)
+	domainRule := rules[4].(map[string]any)
 	if domainRule["outbound"] != "vpn-direct" {
 		t.Fatalf("foreign domain outbound = %v, want vpn-direct", domainRule["outbound"])
 	}
@@ -402,7 +401,7 @@ func TestBuildSingBoxConfigDomesticDirectDefaultsToDirect(t *testing.T) {
 		t.Fatalf("dns.strategy = %v, want ipv4_only for IPv4-only strict_route TUN", dnsCfg["strategy"])
 	}
 	dnsRules := dnsCfg["rules"].([]any)
-	rule0 := dnsRules[2].(map[string]any)
+	rule0 := dnsRules[0].(map[string]any)
 	if rule0["server"] != "dns-vpn" {
 		t.Fatalf("dns rule server = %v, want dns-vpn for foreign domains", rule0["server"])
 	}

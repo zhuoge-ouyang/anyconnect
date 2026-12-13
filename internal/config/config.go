@@ -307,12 +307,8 @@ var builtInDomesticDomainGroups = []DomainGroup{
 // 它是这份名单唯一的数据源：configs/config.dist.yaml 里的那段由
 // RenderDistListsTemplate 生成，改名单只改这里。
 //
-// 2026-11-29 按本人要求整份重建，只保留这几类：Gemini、OpenAI/Codex、Claude、
-// Gmail、Google、YouTube、Pornhub、X/Twitter、GitHub、GitLab、Z-Library。
-// 每组先写主域名（TUN 后端按后缀匹配，子域自动覆盖），再写常用子域：Cisco
-// 静态后端只把列出的具体域名解析成 IP 路由，不会自动覆盖子域。
-// OpenAI / Claude 的子域取自官方公布的放行清单（help.openai.com 文章 9247338、
-// code.claude.com/docs/en/network-config），纯遥测上报域名没有收。
+// TUN 按后缀匹配。静态后端只解析具体主机，因此还需列出登录、接口和资源主机。
+// Gemini Canvas、Nano Banana 和 ChatGPT Images 通过各自产品的现有入口访问。
 var builtInForeignDomainGroups = []DomainGroup{
 	{
 		Key:  "gemini",
@@ -359,22 +355,58 @@ var builtInForeignDomainGroups = []DomainGroup{
 		},
 	},
 	{
-		Key:  "claude",
-		Name: "Claude / Anthropic",
+		Key:  "canva",
+		Name: "Canva",
 		Domains: []string{
-			"anthropic.com",
-			"claude.ai",
-			"claude.com",
-			"claudeusercontent.com",
-			"claudemcpcontent.com",
-			"api.anthropic.com",
-			"mcp-proxy.anthropic.com",
-			"assets-proxy.anthropic.com",
-			"platform.claude.com",
-			"code.claude.com",
-			"sso.claude.com",
-			"downloads.claude.ai",
-			"bridge.claudeusercontent.com",
+			"canva.com",
+			"www.canva.com",
+			"canva.ai",
+			"canvacode.com",
+			"canva-apps.com",
+			"canva.link",
+		},
+	},
+	{
+		Key:  "midjourney",
+		Name: "Midjourney",
+		Domains: []string{
+			"midjourney.com",
+			"www.midjourney.com",
+			"cdn.midjourney.com",
+			"docs.midjourney.com",
+		},
+	},
+	{
+		Key:  "tapnow",
+		Name: "TapNow 国际站",
+		Domains: []string{
+			"tapnow.ai",
+			"www.tapnow.ai",
+			"app.tapnow.ai",
+			"docs.tapnow.ai",
+			"mcp.tapnow.ai",
+		},
+	},
+	{
+		Key:  "pinterest",
+		Name: "Pinterest",
+		Domains: []string{
+			"pinterest.com",
+			"www.pinterest.com",
+			"api.pinterest.com",
+			"pinimg.com",
+			"i.pinimg.com",
+			"s.pinimg.com",
+			"pin.it",
+		},
+	},
+	{
+		Key:  "hyper3d",
+		Name: "Hyper3D / Rodin",
+		Domains: []string{
+			"hyper3d.ai",
+			"docs.hyper3d.ai",
+			"api.hyper3d.com",
 		},
 	},
 	{

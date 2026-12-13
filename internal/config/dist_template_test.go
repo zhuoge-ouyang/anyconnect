@@ -108,3 +108,32 @@ func equalStringSets(a, b []string) bool {
 	}
 	return true
 }
+
+func TestForeignDefaultsExcludeClaudeAndDomesticSites(t *testing.T) {
+	for _, domain := range defaultForeignDomains() {
+		for _, excluded := range []string{"claude.ai", "claude.com", "claude.app", "anthropic.com", "claudeusercontent.com", "claudemcpcontent.com", "canva.cn", "tapnow.media"} {
+			if domain == excluded || strings.HasSuffix(domain, "."+excluded) {
+				t.Errorf("unexpected foreign default %q", domain)
+			}
+		}
+	}
+	for _, domain := range []string{"claude.ai", "api.anthropic.com"} {
+		if _, found := FindWebsiteGroup(domain); found {
+			t.Errorf("unexpected website group for %s", domain)
+		}
+	}
+}
+
+func TestDistTemplateWindowsCheckout(t *testing.T) {
+	data, err := os.ReadFile(DistDomesticListPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlf := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n", "\r\n")
+	if drift := DistTemplateDrift(crlf); len(drift) > 0 {
+		t.Fatal(drift)
+	}
+	if got, err := ApplyDistTemplate(crlf); err != nil || got != crlf {
+		t.Fatalf("CRLF round trip changed: %v", err)
+	}
+}

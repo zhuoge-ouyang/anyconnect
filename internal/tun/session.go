@@ -1128,10 +1128,6 @@ func BuildSingBoxConfig(opts ConfigOptions) ([]byte, error) {
 			"outbound": "direct-local",
 		})
 	}
-	rules = append(rules,
-		map[string]any{"process_name": claudeProcessNames(), "outbound": "vpn-direct"},
-		map[string]any{"domain_suffix": claudeDomains(), "outbound": "vpn-direct"},
-	)
 
 	domesticDirect := opts.isDomesticDirect()
 	finalOutbound := "vpn-direct"
@@ -1261,11 +1257,6 @@ func BuildSingBoxConfig(opts ConfigOptions) ([]byte, error) {
 			}
 		}
 	}
-	existingDNSRules, _ := dnsConfig["rules"].([]map[string]any)
-	dnsConfig["rules"] = append([]map[string]any{
-		{"process_name": claudeProcessNames(), "server": "dns-vpn", "strategy": "ipv4_only"},
-		{"domain_suffix": claudeDomains(), "server": "dns-vpn", "strategy": "ipv4_only"},
-	}, existingDNSRules...)
 	outbounds := []map[string]any{
 		{"type": "direct", "tag": "direct-local", "bind_interface": opts.LocalInterface},
 		{"type": "direct", "tag": "vpn-direct", "bind_interface": opts.VPNInterface},

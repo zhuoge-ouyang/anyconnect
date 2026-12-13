@@ -71,15 +71,6 @@ func (s *Session) prepareSingBoxCommand(configPath string, data []byte) (*exec.C
 	return exec.Command(s.opts.SingBoxPath, "run", "-c", configPath), nil
 }
 
-func claudeProcessNames() []string {
-	// sing-box matches process basenames exactly, including their case.
-	return []string{"claude.exe", "Claude.exe"}
-}
-
-func claudeDomains() []string {
-	return []string{"claude.ai", "claude.com", "claude.app", "anthropic.com", "claudeusercontent.com", "claudemcpcontent.com"}
-}
-
 // shortUsernameRunes 以下长度的用户名只按完整字段脱敏：整串替换一个很短的
 // 用户名（比如 "ab"）会把正常日志里碰巧出现的字母也换掉，日志就没法看了（E6）。
 const shortUsernameRunes = 4

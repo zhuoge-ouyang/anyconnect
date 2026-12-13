@@ -4,7 +4,7 @@
 
 在国内直连模式下，粘贴网站地址，点击“分析添加”。界面先显示识别结果和每个域名的用途，再选择“添加网站规则”“仅添加当前域名”或取消。白名单窗口和托盘添加入口同样支持已知网站规则组。
 
-当前包含 Pinterest、YouTube、GitHub、ChatGPT/OpenAI、Claude/Anthropic、GitLab 六组。这是维护在程序内的已确认域名集合，不是实时网页扫描，也不表示已经枚举网站全部功能的依赖。
+网站分组包含 Pinterest、YouTube、GitHub、ChatGPT/OpenAI、Canva、Midjourney、TapNow 国际站、Hyper3D 等。这是维护在程序内的已确认域名集合，不是实时网页扫描，也不表示已经枚举网站全部功能的依赖。
 
 Pinterest 示例：输入 `https://www.pinterest.com/`，预览建议添加 `pinterest.com`（网站与接口）及 `pinimg.com`（图片、脚本和静态资源）。已有 `www.pinterest.com` 不会阻止补齐缺失规则；重复添加完整规则组不重复写入。
 

@@ -24,7 +24,7 @@ func testISPConfigOptions(mode string, split bool) ConfigOptions {
 	return ConfigOptions{
 		LocalInterface: "ConfigCheckPhysical", VPNInterface: "ConfigCheckVPN",
 		DirectCIDRs: []string{"192.0.2.0/24"}, ProtectedCIDRs: []string{"198.51.100.1/32"},
-		DirectDomains: []string{"direct.example", "anthropic.com"},
+		DirectDomains: []string{"direct.example"},
 		ForeignCIDRs:  []string{"203.0.113.0/24"}, ForeignDomains: []string{"vpn-only.example"},
 		SplitMode: mode, SplitEnabled: split, ISPProxy: testISPProxy(),
 	}
@@ -71,16 +71,10 @@ func TestBuildSingBoxISPChainPreservesRoutingModesAndDNS(t *testing.T) {
 					t.Fatal("ISP changed the existing default routing mode")
 				}
 				rules := route["rules"].([]any)
-				// DNS, private and VPN server protection remain ahead of app rules.
-				for _, index := range []int{4, 5} {
-					selected := rules[index].(map[string]any)
-					if selected["outbound"] != "vpn-direct" {
-						t.Fatal("Claude must select the chosen channel before general split rules")
+				for _, forbidden := range []string{"claude", "anthropic"} {
+					if bytes.Contains(bytes.ToLower(data), []byte(forbidden)) {
+						t.Fatalf("unexpected hard-coded route or DNS exception for %s", forbidden)
 					}
-				}
-				processes := rules[4].(map[string]any)["process_name"].([]any)
-				if !slices.Contains(processes, any("claude.exe")) || !slices.Contains(processes, any("Claude.exe")) {
-					t.Fatal("both native Claude process casings must match")
 				}
 				if wantFinal == "vpn-direct" {
 					last := rules[len(rules)-1].(map[string]any)
@@ -92,9 +86,17 @@ func TestBuildSingBoxISPChainPreservesRoutingModesAndDNS(t *testing.T) {
 				if dns["final"] != wantDNS || dns["servers"].([]any)[0].(map[string]any)["detour"] != "vpn-direct" {
 					t.Fatal("remote DNS must traverse the ISP chain while preserving the DNS split mode")
 				}
-				dnsRules := dns["rules"].([]any)
-				if dnsRules[0].(map[string]any)["server"] != "dns-vpn" || dnsRules[1].(map[string]any)["server"] != "dns-vpn" {
-					t.Fatal("Claude DNS must precede domestic DNS exceptions")
+				dnsRules, _ := dns["rules"].([]any)
+				if split {
+					wantServer := "dns-local"
+					if mode == "domestic_direct" {
+						wantServer = "dns-vpn"
+					}
+					if len(dnsRules) != 1 || dnsRules[0].(map[string]any)["server"] != wantServer {
+						t.Fatalf("unexpected DNS exceptions: %v", dnsRules)
+					}
+				} else if len(dnsRules) != 0 {
+					t.Fatal("full tunnel DNS must follow the default")
 				}
 				for _, raw := range rules {
 					if raw.(map[string]any)["outbound"] == "vpn-transport" {

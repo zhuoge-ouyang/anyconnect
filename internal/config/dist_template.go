@@ -78,6 +78,7 @@ func renderDistDomainBlock(key string, groups []DomainGroup) string {
 // DistTemplateDrift 报告发布模板里与代码不一致的名单段落，返回每段的可读差异。
 // 没有差异时返回空切片。
 func DistTemplateDrift(template string) []string {
+	template = strings.ReplaceAll(template, "\r\n", "\n")
 	drift := make([]string, 0, 2)
 	for key, want := range RenderDistListsTemplate() {
 		got, ok := extractDistBlock(template, key)
@@ -94,13 +95,17 @@ func DistTemplateDrift(template string) []string {
 
 // ApplyDistTemplate 用代码里的名单重写发布模板的两段，返回新内容。
 func ApplyDistTemplate(template string) (string, error) {
-	updated := template
+	crlf := strings.Contains(template, "\r\n")
+	updated := strings.ReplaceAll(template, "\r\n", "\n")
 	for key, block := range RenderDistListsTemplate() {
 		got, ok := extractDistBlock(updated, key)
 		if !ok {
 			return "", fmt.Errorf("%s：发布模板里缺少 %q 或 %q 边界标记", key, distBlockBegin, distBlockEnd)
 		}
 		updated = strings.Replace(updated, got, block, 1)
+	}
+	if crlf {
+		updated = strings.ReplaceAll(updated, "\n", "\r\n")
 	}
 	return updated, nil
 }
