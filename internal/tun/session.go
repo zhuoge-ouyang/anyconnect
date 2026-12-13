@@ -296,6 +296,7 @@ func (s *Session) Start(ctx context.Context, start StartOptions) error {
 		_ = s.stopLocked()
 		return err
 	}
+	openStarted := time.Now()
 	openConnectCmd, done, err := s.startOpenConnect(start)
 	if err != nil {
 		return err
@@ -313,6 +314,7 @@ func (s *Session) Start(ctx context.Context, start StartOptions) error {
 		_ = s.stopLocked()
 		return err
 	}
+	log.Printf("OpenConnect interface ready after %v", time.Since(openStarted).Round(time.Millisecond))
 	s.localInterfaceName = localName
 	s.vpnInterfaceName = vpnName
 	if start.OnStage != nil {
@@ -546,6 +548,7 @@ func (s *Session) startSingBoxLockedProgressContext(ctx context.Context, directC
 		clear(configBytes)
 		return err
 	}
+	tunStarted := time.Now()
 	if err := cmd.Start(); err != nil {
 		clear(configBytes)
 		return err
@@ -572,11 +575,13 @@ func (s *Session) startSingBoxLockedProgressContext(ctx context.Context, directC
 	s.configPath = configPath
 	report(80, "检查 TUN 网卡", "sing-box 已启动，等待 TUN 网卡出现")
 	if err := s.waitForSingBoxProgressContext(ctx, 12*time.Second, func() {
+		log.Printf("TUN interface visible after %v", time.Since(tunStarted).Round(time.Millisecond))
 		report(85, "检查 TUN 稳定性", "TUN 网卡已出现，正在确认网卡持续可见且 sing-box 未退出")
 	}); err != nil {
 		_ = s.stopSingBoxLocked()
 		return err
 	}
+	log.Printf("TUN stability confirmed after %v", time.Since(tunStarted).Round(time.Millisecond))
 	report(95, "TUN 网络已就绪", "TUN 网卡和 sing-box 已通过稳定性检查")
 	s.lastSingBoxConfigHash = configHash
 	return nil

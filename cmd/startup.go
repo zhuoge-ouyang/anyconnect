@@ -930,15 +930,7 @@ func (a *app) wireDashboard() {
 
 // watchState 跑状态机循环、首连完成后的路由应用，并常驻到进程结束。
 func (a *app) watchState() {
-	go func() {
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := a.dashboardController.ProcessPendingCommands(); err != nil {
-				log.Printf("Dashboard command processing failed: %v", err)
-			}
-		}
-	}()
+	go watchCommandFiles(context.Background(), a.dashboardStore.CommandDir(), a.dashboardController.ProcessPendingCommands)
 	// 启动后测一次全部节点的延迟，让线路下拉框一开始就有数据。等首次连接和
 	// 路由写入稳定下来再测，避免和连接过程争抢网络。
 	go func() {

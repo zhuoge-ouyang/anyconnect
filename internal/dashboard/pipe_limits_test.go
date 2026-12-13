@@ -71,7 +71,16 @@ func TestReadPipeLineReturnsCommandsAndRejectsOversizedLine(t *testing.T) {
 func TestPipeServerRejectsOversizedCommandAndDisconnects(t *testing.T) {
 	var called atomic.Bool
 	controller := NewController(NewStore(t.TempDir()), Actions{OnViewLog: func() { called.Store(true) }})
-	name := startTestPipe(t, controller)
+	name := uniquePipeName(t)
+	closed := make(chan struct{})
+	server, err := listenNamedPipe(name, func(handle windows.Handle) {
+		controller.serveCommandPipe(handle)
+		close(closed)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.serve(t.Context())
 	client, err := DialPipe(name, 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +89,12 @@ func TestPipeServerRejectsOversizedCommandAndDisconnects(t *testing.T) {
 	payload := `{"action":"view_log","value":"` + strings.Repeat("x", maxPipeCommandBytes) + `"}` + "\n"
 	if _, err := client.file.Write([]byte(payload)); err != nil {
 		t.Fatal(err)
+	}
+	// 服务端已关闭连接后，客户端仍应能读到完整拒绝帧。
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not close oversized command connection")
 	}
 	reply, err := client.NextLine()
 	if err != nil {
