@@ -32,7 +32,8 @@
 
 - [ ] 连接 VPN 后，托盘显示「TUN 分流已启用」。
 - [ ] **默认直连**：访问 `https://www.baidu.com`、`https://www.qq.com`，确认走本地直连（可对比 IP 归属或延迟，应非 VPN 出口）。
-- [ ] **国外白名单走 VPN**：访问 `https://chatgpt.com`、`https://github.com`、`https://claude.ai`、`https://gemini.google.com`，确认走 VPN 出口（IP 归属为海外节点）。
+- [ ] 检查新安装的国外域名、网站规则组和生成的路由及 DNS 规则，确认没有 Claude 或 Anthropic 专用项。无需访问相关服务。
+- [ ] **国外白名单走 VPN**：访问 `https://chatgpt.com`、`https://github.com`、`https://www.midjourney.com`、`https://gemini.google.com`，确认走 VPN 出口（IP 归属为海外节点）。
 - [ ] **YouTube/Google**：访问 `https://www.youtube.com`、`https://www.google.com`，确认可正常打开且走 VPN。
 - [ ] **DNS 正确**：`nslookup chatgpt.com` 返回海外解析（经 `8.8.8.8`）；`nslookup baidu.com` 返回国内解析（经 `114.114.114.114`）。可检查 `data/sing-box-tun.json` 中 `dns.final=dns-local`、国外域名规则 → `dns-vpn`。
 - [ ] **Pornhub**：访问 `https://www.pornhub.com`，确认走 VPN 且可打开。
@@ -66,10 +67,10 @@
 
 前提：VPN 已连接，`domestic_direct` 模式。
 
-- [ ] 托盘右键 →「添加国外域名…」→ 输入 `anthropic.com` → 确认弹窗「已加入白名单并保存」。
-- [ ] 立即访问 `https://www.anthropic.com`，确认已走 VPN（热刷新无需断开重连）。
+- [ ] 托盘右键 →「添加国外域名…」→ 输入 `example.org` → 确认弹窗「已加入白名单并保存」。
+- [ ] 立即访问 `https://example.org`，确认已走 VPN（热刷新无需断开重连）。
 - [ ] 托盘右键 →「添加国外 IP/CIDR…」→ 输入 `104.18.0.0/16` → 确认弹窗。
-- [ ] **去重**：再次添加 `anthropic.com`，确认提示「已存在，未做更改」。
+- [ ] **去重**：再次添加 `example.org`，确认提示「已存在，未做更改」。
 - [ ] **格式校验**：输入 `invalid`（无点）或 `not_a_cidr`，确认提示「格式无效」。
 - [ ] 重启程序后，确认 `configs/config.yaml` 中新增条目仍在。
 
