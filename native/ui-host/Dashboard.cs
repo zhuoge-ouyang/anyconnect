@@ -124,7 +124,7 @@ namespace SplitTunnel.UI {
             VPN.CheckedChanged+=delegate{if(!hydrating&&VPN.Checked)RequestSplitMode(true);};
             Resize+=delegate{ResizeContent();};ResizeContent();Page(false);
             // 推送连上后状态由推送驱动；定时器仍用最新快照重绘一次，让“已连接 X 分 Y 秒”继续走。
-            timer.Tick+=delegate{if(!push.Connected)RefreshState();else if(Latest!=null)ApplyPushedSnapshot(Latest);SampleTraffic();};Shown+=delegate{RefreshState();SampleTraffic();timer.Start();push.Start();Activate();};FormClosed+=delegate{timer.Stop();timer.Dispose();push.Dispose();statusTip.Dispose();};
+            timer.Tick+=delegate{if(!push.Connected)RefreshState();else RefreshElapsed();SampleTraffic();};Shown+=delegate{RefreshState();SampleTraffic();timer.Start();push.Start();Activate();};FormClosed+=delegate{timer.Stop();timer.Dispose();push.Dispose();statusTip.Dispose();};
         }
         private static void Separator(Control p,int y){Place(p,new Panel{BackColor=Color.FromArgb(227,233,226)},0,y,690,1);}
         private void ResizeContent(){
@@ -282,12 +282,25 @@ namespace SplitTunnel.UI {
                 diagnostics["IPv4 网关"].Text=Gateway(state,"original_gateway","original_interface");diagnostics["IPv6 网关"].Text=Gateway(state,"original_ipv6_gateway","original_ipv6_interface_index");
                 diagnostics["IPv6 分流"].Text=Json.Flag(state,"ipv6_split_enabled")?"已启用":"未启用";diagnostics["最近错误"].Text=Json.Text(state,"last_error")==""?"无":Json.Text(state,"last_error");
                 diagnostics["网络检查"].Text=Json.Text(state,"network_health","尚未检查；进程存在不代表业务可用");
-                string backend=Json.Text(state,"backend","未连接");if(backend=="openconnect_tun")backend="OpenConnect + TUN";else if(backend=="cisco_static")backend="Cisco 静态路由";
-                ConnectionSummary.Text=backend+" · "+ConnectionDuration(state,connected)+" · "+diagnostics["网络检查"].Text;statusTip.SetToolTip(ConnectionSummary,ConnectionSummary.Text);
+                UpdateSummary(state);
             }finally{hydrating=false;UpdateSiteEnabled();RenderSiteEntry();}
             string revision=Json.Text(state,"whitelist_revision");
             if(revision!=""&&revision!=lastWhitelistRevision){lastWhitelistRevision=revision;QuickHint.Text=Json.Text(state,"whitelist_message");QuickHint.ForeColor=Json.Text(state,"whitelist_status")=="error"?Color.Firebrick:Muted;}
             OpenRulesIfRequested(state);
+        }
+        // 推送已应用完整快照。时钟只更新时长与测速时间，切换或待确认的开关仍需核对。
+        internal void RefreshElapsed(){
+            if(Latest==null)return;
+            if(switching||AutoStart.Checked!=Json.Flag(Latest,"auto_start_enabled")||VPN.Checked!=(Json.Text(Latest,"split_mode")=="foreign_direct")){
+                ApplyPushedSnapshot(Latest);
+                return;
+            }
+            UpdateSummary(Latest);
+            RenderSiteEntry();
+        }
+        private void UpdateSummary(Dictionary<string,object> state){
+            string backend=Json.Text(state,"backend","未连接");if(backend=="openconnect_tun")backend="OpenConnect + TUN";else if(backend=="cisco_static")backend="Cisco 静态路由";
+            ConnectionSummary.Text=backend+" · "+ConnectionDuration(state,connected)+" · "+diagnostics["网络检查"].Text;statusTip.SetToolTip(ConnectionSummary,ConnectionSummary.Text);
         }
         private static bool ValidState(string value){return new[]{"idle","connecting","connected","degraded","recovering","disconnecting","error"}.Contains(value);}
         private void RenderSiteEntry(){

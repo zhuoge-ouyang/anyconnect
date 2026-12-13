@@ -467,6 +467,8 @@ namespace SplitTunnel.UI {
                 using(var f=new DashboardForm(input)){
                     f.Show();Application.DoEvents();state["connected_at"]=DateTimeOffset.UtcNow.AddSeconds(-65).ToString("o");state["network_health"]="网络检查通过";f.Apply(state);
                     Check(f.ConnectionSummary.Text.Contains("OpenConnect + TUN")&&f.ConnectionSummary.Text.Contains("1 分")&&f.ConnectionSummary.Text.Contains("网络检查通过"),"home must show backend, elapsed connection time and health");
+                    state["connected_at"]=DateTimeOffset.UtcNow.AddSeconds(-125).ToString("o");f.RefreshElapsed();
+                    Check(f.ConnectionSummary.Text.Contains("2 分"),"clock tick must keep the elapsed time fresh");
                     Check(f.Status.Text=="已连接"&&f.Disconnect.Visible&&!f.Reconnect.Visible,"connected state");
                     Check(f.Domestic.Checked&&!f.VPN.Checked,"domestic mode");
                     Check(!Directory.Exists((string)input["command_dir"]),"hydration emitted a command");
@@ -600,9 +602,9 @@ namespace SplitTunnel.UI {
                 input["preferred_site"]="深圳 | 测试;节点";input["saved_username"]="测试用户";input["remember"]=true;
                 using(var f=new LoginForm(input)){
                     f.Show();Application.DoEvents();Check(Convert.ToString(f.Sites.SelectedItem)=="深圳 | 测试;节点","site names must not use delimiters");
-                    // 登录页必须能整块放进 1366×768 的工作区；二维码和充值说明改成
-                    // 链接后窗口从 811 像素降到 558 像素，不再被裁掉一截。
-                    Check(f.Width<=1366&&f.Height<=728,"login must fit a 1366x768 working area");
+                    // 实际窗口受当前屏幕 DPI 影响；固定小屏边界另由 CheckScaledDialog 逐档验证。
+                    var workArea=Screen.FromControl(f).WorkingArea;
+                    Check(f.Width<=workArea.Width&&f.Height<=workArea.Height,"login must fit the active working area");
                     var loginButtons=Descendants(f).OfType<Button>().Select(b=>b.Text).ToArray();
                     Check(loginButtons.Contains("充值说明")&&loginButtons.Contains("联系作者"),"login must expose recharge and contact as links");
                     Check(Descendants(f).OfType<PictureBox>().Count()==1,"login must not embed the contact QR image");

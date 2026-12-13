@@ -71,13 +71,11 @@ func (c *Controller) ReadSnapshot() (Snapshot, error) {
 
 func (c *Controller) ProcessPendingCommands() error {
 	commands, err := c.store.ConsumeCommands()
-	if err != nil {
-		return err
-	}
+	// 即使某个文件被占用，此前已成功取出的命令也必须执行。
 	for _, command := range commands {
 		c.dispatchFrom("file", command)
 	}
-	return nil
+	return err
 }
 
 // dispatchFrom 记录命令来源后再执行。channel 为 "pipe" 或 "file"。

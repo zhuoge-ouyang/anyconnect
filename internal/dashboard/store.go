@@ -146,11 +146,28 @@ func (s *Store) WriteCommand(command Command) error {
 	if err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%d-%s.json", command.CreatedAt.UnixNano(), command.Action)
-	return os.WriteFile(filepath.Join(s.CommandDir(), name), data, 0644)
+	// 目录通知可能在文件刚创建时就唤醒读端。完整写入后再发布 .json。
+	tmp, err := os.CreateTemp(s.CommandDir(), fmt.Sprintf("%d-%s-*.tmp", command.CreatedAt.UnixNano(), command.Action))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), strings.TrimSuffix(tmp.Name(), ".tmp")+".json")
 }
 
 func (s *Store) ConsumeCommands() ([]Command, error) {
+	return s.consumeCommands(os.ReadFile)
+}
+
+func (s *Store) consumeCommands(readFile func(string) ([]byte, error)) ([]Command, error) {
 	entries, err := os.ReadDir(s.CommandDir())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -163,38 +180,40 @@ func (s *Store) ConsumeCommands() ([]Command, error) {
 	})
 
 	var commands []Command
+	var blocked error
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
 			continue
 		}
 		path := filepath.Join(s.CommandDir(), entry.Name())
-		data, readErr := os.ReadFile(path)
-		removeErr := os.Remove(path)
+		data, readErr := readFile(path)
+		// 重命名通知可能先于 Windows 释放写端句柄。读失败时保留原件，
+		// 下轮从这里继续；确认删除后才交给调用方，防止重复执行。
+		if readErr == nil {
+			readErr = os.Remove(path)
+		}
 		if readErr != nil {
-			if removeErr != nil {
-				return commands, removeErr
+			switch {
+			case errors.Is(readErr, os.ErrNotExist):
+				continue
+			case errors.Is(readErr, os.ErrPermission):
+				// 无权限的旧文件不能一直挡住后续退出命令。
+				blocked = readErr
+				continue
+			default:
+				return commands, readErr
 			}
-			continue
 		}
 		var command Command
 		if err := json.Unmarshal(data, &command); err != nil {
-			if removeErr != nil {
-				return commands, removeErr
-			}
 			continue
 		}
 		if err := command.Validate(); err != nil {
-			if removeErr != nil {
-				return commands, removeErr
-			}
 			continue
 		}
 		commands = append(commands, command)
-		if removeErr != nil {
-			return commands, removeErr
-		}
 	}
-	return commands, nil
+	return commands, blocked
 }
 
 func (c Command) Validate() error {

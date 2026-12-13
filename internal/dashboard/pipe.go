@@ -165,10 +165,9 @@ func (c *Controller) serveCommandPipe(handle windows.Handle) {
 		_ = windows.CloseHandle(handle)
 		return
 	}
-	defer func() {
-		_ = windows.DisconnectNamedPipe(handle)
-		_ = file.Close()
-	}()
+	// 每次连接使用独立实例。正常关闭保留客户端尚未读取的拒绝回复；
+	// 仅服务停止时由 namedPipe.close 强制断开阻塞中的连接。
+	defer file.Close()
 	reader := bufio.NewReader(file)
 	for {
 		line, tooLong, err := readPipeLine(reader, maxPipeCommandBytes)
